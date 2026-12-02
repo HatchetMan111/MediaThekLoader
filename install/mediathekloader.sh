@@ -318,6 +318,11 @@ do_install() {
   work="$(mktemp -d)"
   tar -xzf "$tarball" -C "$work" --strip-components=1 || die "Entpacken fehlgeschlagen"
   rm -rf "$work/.git"
+  [ -d "$work/src" ] || die "Entpackter Tarball ohne src/ – falsches Repo/Branch?"
+
+  # pct push legt bei Verzeichnis-Zielen die Elternpfade NICHT an – erst
+  # sicherstellen, dass /root/mediathekloader-src existiert.
+  pct exec "$ctid" -- mkdir -p /root/mediathekloader-src >/dev/null
 
   pct push "$ctid" "$work/src" /root/mediathekloader-src/src --perms 0755 >/dev/null
   pct push "$ctid" "$work/web" /root/mediathekloader-src/web --perms 0755 >/dev/null
