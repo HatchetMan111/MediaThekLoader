@@ -159,7 +159,14 @@ require_host_prereqs() {
 }
 
 find_ct_by_hostname() {
-  pct list 2>/dev/null | awk -v h="$CT_HOSTNAME" 'NR>1 && $2==h {print $1; exit}'
+  # `pct list` enthält KEINEN Hostnamen (Spalte 2 = Status) – deshalb über
+  # `pct config` pro Container den Hostnamen prüfen.
+  local id
+  for id in $(pct list 2>/dev/null | awk 'NR>1 {print $1}'); do
+    if pct config "$id" 2>/dev/null | awk -F': ' '/^hostname:/{print $2}' | grep -qx "$CT_HOSTNAME"; then
+      echo "$id"; return
+    fi
+  done
 }
 
 next_free_ctid() {
@@ -320,14 +327,14 @@ do_install() {
   rm -rf "$work/.git"
   [ -d "$work/src" ] || die "Entpackter Tarball ohne src/ – falsches Repo/Branch?"
 
-  # pct push legt bei Verzeichnis-Zielen die Elternpfade NICHT an – erst
-  # sicherstellen, dass /root/mediathekloader-src existiert.
+  # Alles als EINEN Tarball in den Container schieben und dort entpacken.
+  # (Einzel-`pct push` von Verzeichnissen legt diese teils als Dateien ab,
+  # was `cp` im Inner-Skript zerschiesst.)
+  local app_tar="$stage/app.tar.gz"
+  tar -czf "$app_tar" -C "$work" src web systemd requirements.txt || die "App-Tarball fehlgeschlagen"
+  pct push "$ctid" "$app_tar" /root/mediathekloader-app.tar.gz --perms 0644 >/dev/null
   pct exec "$ctid" -- mkdir -p /root/mediathekloader-src >/dev/null
-
-  pct push "$ctid" "$work/src" /root/mediathekloader-src/src --perms 0755 >/dev/null
-  pct push "$ctid" "$work/web" /root/mediathekloader-src/web --perms 0755 >/dev/null
-  pct push "$ctid" "$work/systemd" /root/mediathekloader-src/systemd --perms 0755 >/dev/null
-  pct push "$ctid" "$work/requirements.txt" /root/mediathekloader-src/requirements.txt --perms 0644 >/dev/null
+  pct exec "$ctid" -- tar -xzf /root/mediathekloader-app.tar.gz -C /root/mediathekloader-src >/dev/null
   pct push "$ctid" "$stage/inner.sh" /root/mediathekloader-inner.sh --perms 0700 >/dev/null
 
   msg_info "Führe Installation im Container aus"

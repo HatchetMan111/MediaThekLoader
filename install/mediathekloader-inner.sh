@@ -39,7 +39,7 @@ if ! id "$APP_USER" >/dev/null 2>&1; then
 fi
 
 msg_info "App-Dateien nach $APP_DIR"
-mkdir -p "$APP_DIR"/{src,web,data,downloads}
+mkdir -p "$APP_DIR"/{data,downloads}
 cp -r /root/mediathekloader-src/. "$APP_DIR"/
 rm -rf "$APP_DIR"/.env
 
