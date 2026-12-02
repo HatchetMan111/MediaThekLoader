@@ -183,11 +183,15 @@ export function LinkPanel({ onCreated }) {
   return (
     <div className="panel">
       <h2>URL(s) einfügen</h2>
+      <p className="muted small">
+        Direkte Video-Links (enden auf <code>.mp4</code> oder <code>.m3u8</code>)
+        aus MediathekViewWeb oder den ÖR-Mediatheken. Ein Link pro Zeile.
+      </p>
       <form onSubmit={add}>
         <textarea
           value={text}
           rows={3}
-          placeholder="Direkte Video-URLs, eine pro Zeile …"
+          placeholder="https://…/video.mp4&#10;https://…/stream.m3u8"
           onChange={(e) => setText(e.target.value)}
         />
         {err && <p className="warn">{err}</p>}
@@ -195,6 +199,30 @@ export function LinkPanel({ onCreated }) {
           {busy ? "Füge hinzu …" : "Zur Warteschlange"}
         </button>
       </form>
+
+      <details className="help">
+        <summary>Wo finde ich solche Links?</summary>
+        <ul>
+          <li>
+            <b>MediathekViewWeb</b> (mediathekviewweb.de): suchen → bei einem
+            Treffer den <b>Film-Link</b> kopieren (Rechtsklick auf den
+            Download-/Link-Eintrag → „Link kopieren").
+          </li>
+          <li>
+            <b>ARD Mediathek</b> / <b>ZDF</b> / <b>Arte</b> / <b>3sat</b>:
+            Video abspielen → Rechtsklick ins Video → „Video-URL kopieren"
+            (bzw. aus den Entwickler-Tools die <code>.m3u8</code>-Datei).
+          </li>
+          <li>
+            <b>YouTube</b> &amp; andere Seiten: die <b>Seiten-URL</b> des Videos
+            genügt – yt-dlp erkennt die direkte Mediendatei selbst.
+          </li>
+        </ul>
+        <p className="muted">
+          Tipp: Für die Mediathek am einfachsten die <b>Suche links</b> nutzen –
+          dort liefert jeder Treffer die passenden Links samt Qualität.
+        </p>
+      </details>
     </div>
   );
 }

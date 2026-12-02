@@ -197,6 +197,13 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 .jellyfin pre { background: var(--bg); border: 1px solid var(--line); padding: 8px; border-radius: 6px; overflow-x: auto; font-size: 11px; }
 .jellyfin summary { cursor: pointer; color: var(--accent); }
 
+/* Hilfe-Block URL-Quelle */
+.help { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.help summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+.help ul { margin: 8px 0; padding-left: 18px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.help li { margin-bottom: 6px; }
+.help code { background: var(--bg); border: 1px solid var(--line); padding: 0 5px; border-radius: 4px; font-size: 11px; }
+
 @media (max-width: 860px) {
   .columns { grid-template-columns: 1fr; overflow-y: auto; }
   .col { overflow: visible; }

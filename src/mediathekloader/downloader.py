@@ -115,15 +115,18 @@ class DownloadWorker:
         self.db.update_job(job_id, status="downloading", progress=0.0,
                            error=None, speed=None, eta=None)
 
-        # Roh-Dateien landen erst in einem staging-Ordner; nach dem Download
-        # werden sie (bei library_mode= jellyfin) in <Titel> (<Jahr>) einsortiert.
-        staging = download_dir / ".staging"
+        # Roh-Dateien landen erst in einem JEWEILS EIGENEN staging-Ordner pro
+        # Job (staging/<id>/). So ist die fertige Datei eindeutig auffindbar –
+        # ohne --print (das --quiet impliziert und den Fortschritt verschluckt).
+        staging = download_dir / ".staging" / str(job_id)
         staging.mkdir(parents=True, exist_ok=True)
         outtmpl = str(staging / ("%(_title)s [%(id)s].%(ext)s"))
 
         # yt-dlp über DASSELBE Python aufrufen (venv), nicht als nacktes
         # "yt-dlp" – der systemd-Service hat die venv nicht im PATH
         # (ProtectSystem=full), wodurch "yt-dlp" nicht gefunden wird.
+        # KEIN --print: das impliziert --quiet und unterdrückt die
+        # --progress-template-Ausgabe → UI bliebe bei 0 %.
         cmd = [
             sys.executable, "-m", "yt_dlp",
             "--no-warnings",
@@ -136,7 +139,6 @@ class DownloadWorker:
             "--write-info-json",
             "--progress-template",
             "download:PROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
-            "--print", "after_move:filepath",
         ]
         if settings.get("write_thumbnails"):
             cmd += ["--write-thumbnail", "--convert-thumbnails", "jpg"]
@@ -151,7 +153,7 @@ class DownloadWorker:
             attempts += 1
             self.db.update_job(job_id, attempts=attempts)
             try:
-                raw_path = self._execute(cmd, job_id)
+                raw_path = self._execute(cmd, job_id, staging)
             except _Stopped:
                 self.db.update_job(job_id, status="queued", progress=0.0)
                 return
@@ -301,8 +303,12 @@ class DownloadWorker:
                 except Exception:  # noqa: BLE001
                     pass
 
-    def _execute(self, cmd: list[str], job_id: int) -> str:
-        """yt-dlp ausführen, Fortschritt parsen, finalen Pfad zurückgeben."""
+    def _execute(self, cmd: list[str], job_id: int, staging: Path) -> str:
+        """yt-dlp ausführen, Fortschritt parsen, finalen Pfad zurückgeben.
+
+        Der finale Pfad wird aus dem job-eigenen staging-Ordner bestimmt
+        (staging/<id>/) – die größte Video-Datei darin ist das Ergebnis.
+        """
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1,
@@ -310,7 +316,6 @@ class DownloadWorker:
         with self._lock:
             self._pids[job_id] = proc
 
-        final_path = ""
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
@@ -319,9 +324,6 @@ class DownloadWorker:
                 line = line.rstrip("\n")
                 if line.startswith("PROG "):
                     self._handle_progress(job_id, line[5:])
-                elif line and not line.startswith("["):
-                    # --print after_move:filepath liefert den finalen Pfad
-                    final_path = line.strip()
             proc.wait()
         finally:
             with self._lock:
@@ -331,13 +333,24 @@ class DownloadWorker:
             err = proc.stderr.read() if proc.stderr else ""
             raise subprocess.CalledProcessError(proc.returncode, cmd, stderr=err)
 
-        if not final_path or not os.path.exists(final_path):
-            # Fallback: neueste Datei im Zielordner, die zur URL/Job passt
-            final_path = self._guess_path(job_id)
+        final_path = self._find_media(staging)
         if not final_path:
             raise subprocess.CalledProcessError(
                 1, cmd, stderr="Download meldete Erfolg, aber keine Datei gefunden.")
         return final_path
+
+    @staticmethod
+    def _find_media(staging: Path) -> str:
+        """Größte fertige Video-Datei im job-eigenen staging-Ordner."""
+        vids = (".mp4", ".mkv", ".webm", ".m4v")
+        try:
+            files = [p for p in staging.iterdir()
+                     if p.is_file() and p.suffix.lower() in vids]
+        except FileNotFoundError:
+            return ""
+        if not files:
+            return ""
+        return str(max(files, key=lambda p: p.stat().st_size))
 
     def _handle_progress(self, job_id: int, payload: str) -> None:
         parts = payload.split("|")
@@ -355,21 +368,6 @@ class DownloadWorker:
             eta = parts[2].strip()
         # Nicht bei jeder Zeile schreiben – reduziert DB-Last, UI bleibt flüssig.
         self.db.update_job(job_id, progress=round(pct, 1), speed=speed, eta=eta)
-
-    def _guess_path(self, job_id: int) -> str:
-        job = self.db.get_job(job_id)
-        if not job:
-            return ""
-        # grob: größte Datei im Zielordner (zuletzt geändert)
-        try:
-            files = [p for p in Path(self._settings["download_dir"]).iterdir() if p.is_file()]
-            part = [p for p in files if not p.name.endswith(".part")]
-            if part:
-                newest = max(part, key=lambda p: p.stat().st_mtime)
-                return str(newest)
-        except Exception:  # noqa: BLE001
-            pass
-        return ""
 
 
 class _Stopped(Exception):
