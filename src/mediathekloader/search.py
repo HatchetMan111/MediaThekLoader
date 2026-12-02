@@ -17,6 +17,7 @@ Gefundene Treffer werden normalisiert: `title`, `url` (direkte Video-URL),
 from __future__ import annotations
 
 import logging
+import re
 import urllib.error
 import urllib.request
 from typing import Any
@@ -116,14 +117,57 @@ def search(query: str, limit: int = 100, age_days: int = 200) -> dict[str, Any]:
         raw = raw.get("results") or []
     results: list[dict[str, Any]] = []
     for item in raw:
-        url = item.get("url_video") or item.get("url_video_s") or item.get("url")
-        if not url:
+        qualities = _build_qualities(item)
+        if not qualities:
             continue
+        best = qualities[0]  # höchste verfügbare Qualität zuerst
         results.append({
             "title": (item.get("title") or item.get("topic") or "Ohne Titel").strip(),
-            "url": url,
+            "url": best["url"],
             "channel": (item.get("channel") or "").strip() or None,
             "duration": _parse_duration(item.get("duration")),
+            "size": item.get("size") or None,
+            "subtitle": bool((item.get("url_subtitle") or "").strip()),
+            "qualities": qualities,
         })
 
     return {"ok": True, "results": results, "error": None, "query": query}
+
+
+# Auflösung steckt in der URL, z. B. "...960x540-50p...". Darüber leiten wir
+# ein verständliches Qualitäts-Label ab.
+_RES_RE = re.compile(r"(\d{3,4})x(\d{3,4})")
+
+
+def _res_of(url: str) -> str | None:
+    m = _RES_RE.search(url or "")
+    return f"{m.group(1)}×{m.group(2)}" if m else None
+
+
+def _build_qualities(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Qualitätsstufen eines Treffers, höchste zuerst.
+
+    MVW liefert bis zu drei URLs: url_video_hd, url_video (Standard),
+    url_video_low. Die Auflösung steckt in der URL; die Größe ist nur für die
+    Standard-URL bekannt. Rückgabe: [{label, url, size, res}].
+    """
+    size = item.get("size")
+    candidates = [
+        ("url_video_hd", "HD"),
+        ("url_video", "Standard"),
+        ("url_video_low", "Niedrig"),
+    ]
+    out: list[dict[str, Any]] = []
+    for key, fallback in candidates:
+        url = (item.get(key) or "").strip()
+        if not url:
+            continue
+        res = _res_of(url)
+        label = res or fallback
+        out.append({
+            "label": label,
+            "url": url,
+            "size": size if key == "url_video" else None,
+            "res": res,
+        })
+    return out

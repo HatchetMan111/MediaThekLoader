@@ -33,7 +33,15 @@ export function SearchPanel({ onCreated }) {
     if (items.length === 0) return;
     setAdding(true);
     try {
-      await api.addJobs({ urls: items.map((it) => ({ ...it, source: "search" })) });
+      const urls = items.map((it) => {
+        const q = it.qualities?.[0]; // beste verfügbare Qualität
+        return {
+          url: q?.url || it.url,
+          title: q?.label ? `${it.title} · ${q.label}` : it.title,
+          channel: it.channel, duration: it.duration, source: "search",
+        };
+      });
+      await api.addJobs({ urls });
       onCreated();
       setSelected({});
     } catch (e) {
@@ -90,9 +98,20 @@ export function SearchPanel({ onCreated }) {
                   <span className="tags">
                     {r.channel && <span className="tag">{r.channel}</span>}
                     {r.duration ? <span className="tag">{fmtDur(r.duration)}</span> : null}
+                    {r.subtitle && <span className="tag ut">UT</span>}
                   </span>
+                  {r.qualities?.length > 0 && (
+                    <span className="quals">
+                      {r.qualities.map((q, qi) => (
+                        <button key={qi} className="qual" title="Diese Qualität laden"
+                                onClick={() => addOne(r, q)}>
+                          {q.label}
+                          {q.size ? <span className="qsize">{fmtBytes(q.size)}</span> : null}
+                        </button>
+                      ))}
+                    </span>
+                  )}
                 </div>
-                <button className="btn tiny" onClick={() => addOne(r)}>＋</button>
               </li>
             ))}
           </ul>
@@ -101,9 +120,15 @@ export function SearchPanel({ onCreated }) {
     </div>
   );
 
-  async function addOne(r) {
+  async function addOne(r, qual) {
+    // Ohne explizite Qualität: beste verfügbare (qualities[0]) laden.
+    const q = qual || r.qualities?.[0];
+    const url = q?.url || r.url;
+    const title = q && q.label ? `${r.title} · ${q.label}` : r.title;
     try {
-      await api.addJobs({ urls: [{ ...r, source: "search" }] });
+      await api.addJobs({ urls: [{
+        url, title, channel: r.channel, duration: r.duration, source: "search",
+      }] });
       onCreated();
     } catch (e) {
       setResult((prev) => ({ ...prev, error: e.message }));
@@ -116,6 +141,14 @@ function fmtDur(sec) {
   const m = Math.floor((sec % 3600) / 60);
   if (h > 0) return `${h}:${String(m).padStart(2, "0")} h`;
   return `${m} min`;
+}
+
+function fmtBytes(b) {
+  if (!b) return "";
+  const u = ["B", "KB", "MB", "GB"];
+  let i = 0, v = b;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${u[i]}`;
 }
 
 // ── URL einfügen ───────────────────────────────────────────────────────────
