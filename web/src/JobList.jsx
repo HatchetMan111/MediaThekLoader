@@ -1,0 +1,120 @@
+import React, { useState } from "react";
+import { api } from "./api.js";
+
+// ── Download-Liste ─────────────────────────────────────────────────────────
+export function JobList({ jobs, loading, onChanged }) {
+  const [filter, setFilter] = useState("all");
+
+  const shown = jobs.filter((j) => {
+    if (filter === "all") return true;
+    if (filter === "open") return j.status === "queued" || j.status === "downloading";
+    return j.status === filter;
+  });
+
+  async function remove(id) {
+    try {
+      await api.deleteJob(id);
+      onChanged();
+    } catch {
+      /* still ignorieren – Liste aktualisiert sich per Poll */
+    }
+  }
+
+  return (
+    <div className="panel fill">
+      <div className="listhead">
+        <h2>Downloads</h2>
+        <div className="filters">
+          {[
+            ["all", "Alle"],
+            ["open", "Offen"],
+            ["done", "Fertig"],
+            ["error", "Fehler"],
+          ].map(([k, label]) => (
+            <button key={k} className={filter === k ? "chip active" : "chip"}
+                    onClick={() => setFilter(k)}>{label}</button>
+          ))}
+        </div>
+      </div>
+
+      {loading && <p className="muted">Lade …</p>}
+      {!loading && shown.length === 0 && (
+        <p className="muted">Noch keine Downloads. Suche links oder füge eine URL ein.</p>
+      )}
+
+      <ul className="joblist">
+        {shown.map((j) => (
+          <li key={j.id} className={`job ${j.status}`}>
+            <div className="jobtop">
+              <div className="jobmeta">
+                <span className="title">{j.title}</span>
+                <span className="tags">
+                  <span className={`status ${j.status}`}>{STATUS[j.status] || j.status}</span>
+                  {j.channel && <span className="tag">{j.channel}</span>}
+                  {j.size_bytes > 0 && <span className="tag">{fmtBytes(j.size_bytes)}</span>}
+                </span>
+              </div>
+              <div className="jobactions">
+                {j.status === "done" && j.file_path && (
+                  <a className="btn tiny" href={api.fileUrl(j.id)} download>Herunterladen</a>
+                )}
+                {j.status === "error" && (
+                  <button className="btn tiny" onClick={() => retry(j.id)}>Erneut</button>
+                )}
+                <button className="btn tiny ghost" onClick={() => remove(j.id)}>✕</button>
+              </div>
+            </div>
+
+            {j.status === "downloading" && (
+              <div className="progress">
+                <div className="bar" style={{ width: `${j.progress || 0}%` }} />
+                <span className="ptext">
+                  {Math.round(j.progress || 0)}% {j.speed ? `· ${j.speed}` : ""}
+                  {j.eta ? ` · ETA ${j.eta}` : ""}
+                </span>
+              </div>
+            )}
+            {j.status === "error" && j.error && (
+              <p className="errtext">{j.error}</p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+
+  async function retry(id) {
+    // "Erneut" = Job löschen und als neuen queued anlegen (URL bleibt gleich).
+    const job = jobs.find((x) => x.id === id);
+    if (!job) return;
+    try {
+      await api.deleteJob(id);
+      await api.addJobs({
+        url: job.url, title: job.title, source: job.source,
+        channel: job.channel, duration: job.duration,
+      });
+      onChanged();
+    } catch {
+      /* ignorieren */
+    }
+  }
+}
+
+const STATUS = {
+  queued: "Warteschlange",
+  downloading: "Lädt",
+  done: "Fertig",
+  error: "Fehler",
+};
+
+function fmtBytes(b) {
+  if (!b) return "0 B";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  let v = b;
+  while (v >= 1024 && i < u.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${u[i]}`;
+}

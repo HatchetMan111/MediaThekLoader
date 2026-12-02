@@ -1,0 +1,125 @@
+import React, { useEffect, useState, useCallback } from "react";
+import { api } from "./api.js";
+import { SearchPanel, LinkPanel } from "./Panels.jsx";
+import { JobList } from "./JobList.jsx";
+import { SettingsPanel } from "./SettingsPanel.jsx";
+
+// ── kleine Helfer ──────────────────────────────────────────────────────────
+function fmtDuration(sec) {
+  if (!sec || sec < 0) return "";
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function fmtBytes(b) {
+  if (!b) return "0 B";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  let v = b;
+  while (v >= 1024 && i < u.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${u[i]}`;
+}
+
+const STATUS_LABEL = {
+  queued: "Warteschlange",
+  downloading: "Lädt",
+  done: "Fertig",
+  error: "Fehler",
+};
+
+// ── App ────────────────────────────────────────────────────────────────────
+export default function App() {
+  const [tab, setTab] = useState("downloads"); // downloads | settings
+  const [jobs, setJobs] = useState([]);
+  const [stats, setStats] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [j, s] = await Promise.all([api.listJobs(), api.stats()]);
+      setJobs(j);
+      setStats(s);
+    } catch (e) {
+      setNotice({ kind: "error", text: `Laden fehlgeschlagen: ${e.message}` });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // Poll: solange etwas in Arbeit ist, alle 1.5 s, sonst alle 6 s.
+  useEffect(() => {
+    let alive = true;
+    let timer;
+    const tick = async () => {
+      await refresh();
+      if (!alive) return;
+      const busy = jobs.some((j) => j.status === "downloading" || j.status === "queued");
+      timer = setTimeout(tick, busy ? 1500 : 6000);
+    };
+    tick();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [refresh, jobs]);
+
+  const onCreated = () => {
+    setNotice({ kind: "ok", text: "Zur Warteschlange hinzugefügt." });
+    refresh();
+  };
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo">▶</span>
+          <div>
+            <h1>MediathekLoader</h1>
+            <p className="sub">Lokaler Downloader für die öffentliche Mediathek</p>
+          </div>
+        </div>
+        <nav className="tabs">
+          <button className={tab === "downloads" ? "tab active" : "tab"}
+                  onClick={() => setTab("downloads")}>Downloads</button>
+          <button className={tab === "settings" ? "tab active" : "tab"}
+                  onClick={() => setTab("settings")}>Einstellungen</button>
+        </nav>
+        {stats && (
+          <div className="statline">
+            <span className="pill">{stats.done} fertig</span>
+            <span className="pill">{stats.queued + stats.downloading} offen</span>
+            {stats.error > 0 && <span className="pill err">{stats.error} Fehler</span>}
+            <span className="pill">{fmtBytes(stats.bytes)}</span>
+          </div>
+        )}
+      </header>
+
+      {notice && (
+        <div className={`notice ${notice.kind}`} onClick={() => setNotice(null)}>
+          {notice.text} <span className="dismiss">×</span>
+        </div>
+      )}
+
+      {tab === "downloads" ? (
+        <div className="columns">
+          <section className="col left">
+            <SearchPanel onCreated={onCreated} />
+            <LinkPanel onCreated={onCreated} />
+          </section>
+          <section className="col right">
+            <JobList jobs={jobs} loading={loading} onChanged={refresh} />
+          </section>
+        </div>
+      ) : (
+        <SettingsPanel />
+      )}
+    </div>
+  );
+}

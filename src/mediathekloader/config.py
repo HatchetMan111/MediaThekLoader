@@ -1,0 +1,182 @@
+"""MediathekLoader – Konfiguration aus Datenbank und Umgebung.
+
+Drei Quellen, eine Reihenfolge:
+
+    1. Was in der Oberfläche gespeichert wurde  (`settings`-Tabelle)  ← gewinnt
+    2. Was in der `.env` steht                       (Umgebung)
+    3. Der eingebaute Default
+
+Das ist Absicht: die Oberfläche ist der bequeme Weg, die `.env` der Notausgang.
+Einmal in der Oberfläche gespeicherte Werte überstimmen also die Datei.
+
+Der Download-Worker liest pro Lauf neu, deshalb greifen Änderungen an Zieldatei
+und Parallelität ohne Neustart der API.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any
+
+log = logging.getLogger("mediathekloader.config")
+
+# ---------------------------------------------------------------- Defaults
+
+DEFAULTS: dict[str, Any] = {
+    # Ablage
+    "download_dir": "/opt/mediathekloader/data/downloads",
+    # Worker
+    "max_parallel": 2,            # gleichzeitige yt-dlp-Prozesse
+    "format": "best",            # yt-dlp -f, "best" = beste verfügbare Qualität
+    "retries": 3,                # Wiederholungen pro Download bei Fehler
+    # Suche
+    "search_limit": 100,         # Treffer-Menge pro Suche (API-Limit)
+    "search_age_days": 200,      # wie weit zurück gesucht wird
+}
+
+# Werte, die niemand zurückgeschrieben bekommt (hier aktuell keine).
+SECRET_KEYS: frozenset[str] = frozenset()
+
+INT_KEYS = frozenset({"max_parallel", "retries", "search_limit", "search_age_days"})
+
+FIELD_META: dict[str, dict[str, str]] = {
+    "download_dir": {
+        "label": "Zielordner",
+        "hint": "Absoluter Pfad im Container. Dateien landen hier und sind über die UI erneut herunterladbar.",
+        "group": "Ablage",
+    },
+    "max_parallel": {
+        "label": "Parallele Downloads",
+        "hint": "Wie viele Dateien gleichzeitig geladen werden (1–4).",
+        "group": "Worker",
+    },
+    "format": {
+        "label": "Qualität (yt-dlp -f)",
+        "hint": "'best' = beste verfügbare. Für die Mediathek meist 'best'.",
+        "group": "Worker",
+    },
+    "retries": {
+        "label": "Wiederholungen",
+        "hint": "Wie oft ein fehlgeschlagener Download erneut versucht wird.",
+        "group": "Worker",
+    },
+    "search_limit": {
+        "label": "Treffer pro Suche",
+        "hint": "Obergrenze der angezeigten Suchtreffer.",
+        "group": "Suche",
+    },
+    "search_age_days": {
+        "label": "Such-Zeitraum (Tage)",
+        "hint": "Wie weit zurück die Mediathek durchsucht wird.",
+        "group": "Suche",
+    },
+}
+
+GROUP_ORDER = ["Ablage", "Worker", "Suche"]
+
+_TRUE = ("1", "true", "ja", "yes", "on")
+_FALSE = ("0", "false", "nein", "no", "off")
+
+
+def _coerce(key: str, raw: Any) -> Any:
+    """Rohwert in den deklarierten Typ zwingen, mit Fallback auf den Default."""
+    default = DEFAULTS.get(key)
+    if isinstance(raw, bool):
+        return raw
+    if key in INT_KEYS:
+        try:
+            return int(float(raw))
+        except (TypeError, ValueError):
+            return default
+    return "" if raw is None else str(raw)
+
+
+ENV_MAP = {
+    "MEDIATHEKLOADER_DOWNLOAD_DIR": "download_dir",
+    "MEDIATHEKLOADER_MAX_PARALLEL": "max_parallel",
+    "MEDIATHEKLOADER_FORMAT": "format",
+    "MEDIATHEKLOADER_RETRIES": "retries",
+    "MEDIATHEKLOADER_SEARCH_LIMIT": "search_limit",
+    "MEDIATHEKLOADER_SEARCH_AGE": "search_age_days",
+}
+
+
+def load(db=None, env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Wirksame Konfiguration liefern (DB > Umgebung > Default)."""
+    env = env if env is not None else dict(os.environ)
+    result: dict[str, Any] = dict(DEFAULTS)
+
+    for env_name, key in ENV_MAP.items():
+        if env.get(env_name):
+            result[key] = _coerce(key, env[env_name])
+
+    if db is not None:
+        try:
+            rows = db.conn.execute("SELECT key, value FROM settings").fetchall()
+        except Exception as exc:  # noqa: BLE001 – Tabelle kann vor v1 fehlen
+            log.debug("settings nicht lesbar: %s", exc)
+            rows = []
+        for row in rows:
+            key = row["key"]
+            if key in DEFAULTS:
+                result[key] = _coerce(key, row["value"])
+
+    # Plausibilität: nie 0 parallele Worker
+    if result["max_parallel"] < 1:
+        result["max_parallel"] = 1
+    return result
+
+
+def public_view(settings: dict[str, Any]) -> dict[str, Any]:
+    """Konfiguration für die Oberfläche – Geheimnisse maskiert."""
+    out: dict[str, Any] = {}
+    for key, value in settings.items():
+        if key in SECRET_KEYS:
+            secret = str(value or "")
+            out[key] = {"is_set": bool(secret), "preview": _mask(secret)}
+        else:
+            out[key] = value
+    return out
+
+
+def _mask(secret: str) -> str:
+    if not secret:
+        return ""
+    if len(secret) <= 8:
+        return "*" * len(secret)
+    return secret[:2] + "*" * (len(secret) - 6) + secret[-4:]
+
+
+def save(db, values: dict[str, Any]) -> list[str]:
+    """Werte speichern. Rückgabe: Liste der tatsächlich veränderten Schlüssel."""
+    changed: list[str] = []
+    with db.transaction() as con:
+        for key, raw in values.items():
+            if key not in DEFAULTS:
+                continue
+            if key in SECRET_KEYS and (raw is None or str(raw) == ""):
+                continue
+            if raw is None:
+                continue
+            text = str(raw)
+            old = con.execute(
+                "SELECT value FROM settings WHERE key=?", (key,)
+            ).fetchone()
+            old_value = old["value"] if old is not None else None
+            if old_value is not None and str(old_value) == text:
+                continue
+            con.execute(
+                """INSERT INTO settings(key, value, updated_at) VALUES(?,?,?)
+                   ON CONFLICT(key) DO UPDATE SET
+                     value=excluded.value, updated_at=excluded.updated_at""",
+                (key, text, _now()),
+            )
+            changed.append(key)
+    return changed
+
+
+def _now() -> str:
+    from .db import now_iso
+
+    return now_iso()

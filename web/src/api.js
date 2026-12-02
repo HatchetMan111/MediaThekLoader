@@ -1,0 +1,35 @@
+// Schlanker API-Client für MediathekLoader. Alle Rufe gehen gegen /api/*,
+// im Dev-Modus per Vite-Proxy auf die FastAPI.
+async function req(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  let body = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (!res.ok) {
+    const detail = body && body.detail ? body.detail : `HTTP ${res.status}`;
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return body;
+}
+
+export const api = {
+  health: () => req("/api/health"),
+  stats: () => req("/api/stats"),
+  getConfig: () => req("/api/config"),
+  saveConfig: (values) =>
+    req("/api/config", { method: "POST", body: JSON.stringify(values) }),
+  search: (query) =>
+    req("/api/search", { method: "POST", body: JSON.stringify({ query }) }),
+  addJobs: (payload) =>
+    req("/api/jobs", { method: "POST", body: JSON.stringify(payload) }),
+  listJobs: (status) =>
+    req("/api/jobs" + (status ? `?status=${encodeURIComponent(status)}` : "")),
+  deleteJob: (id) => req(`/api/jobs/${id}`, { method: "DELETE" }),
+  fileUrl: (id) => `/api/file/${id}`,
+};

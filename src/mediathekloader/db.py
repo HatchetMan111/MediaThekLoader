@@ -1,0 +1,170 @@
+"""SQLite-Zugriff für MediathekLoader.
+
+Eine Datei, ein Writer, WAL-Mode. Kein Serverdienst – Backup ist `vzdump` bzw.
+eine Datei-Kopie.
+
+Zwei Tabellen:
+  * `jobs`      – jeder Download (Film oder Serienfolge) mit Status + Fortschritt
+  * `settings`  – Konfiguration, von der Oberfläche überschreibbar
+
+Der Status einer Datei (`file_path`, `size_bytes`) ist der Anker für die
+"erneut herunterladen"-Funktion: die Oberfläche liefert die Datei unter
+`/api/file/<id>` aus, sobald `status='done'` ist.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  title        TEXT NOT NULL,
+  url          TEXT NOT NULL,
+  source       TEXT NOT NULL DEFAULT 'link',   -- 'search' | 'link'
+  channel      TEXT,
+  duration     INTEGER,                         -- Sekunden, wenn bekannt
+  status       TEXT NOT NULL DEFAULT 'queued',  -- queued|downloading|done|error
+  progress     REAL NOT NULL DEFAULT 0,         -- 0..100
+  speed        TEXT,
+  eta          TEXT,
+  file_path    TEXT,
+  size_bytes   INTEGER NOT NULL DEFAULT 0,
+  error        TEXT,
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  finished_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
+"""
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Database:
+    """Dünner SQLite-Wrapper. Ein Thread, ein Connection-Objekt mit Lock."""
+
+    def __init__(self, path: str):
+        self.path = path
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self.conn.executescript(SCHEMA)
+            self.conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+            self.conn.commit()
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            try:
+                yield self.conn
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
+
+    # -------------------------------------------------------------- Jobs
+
+    def add_job(self, title: str, url: str, source: str = "link",
+                channel: str | None = None, duration: int | None = None) -> int:
+        now = now_iso()
+        with self.transaction() as con:
+            cur = con.execute(
+                """INSERT INTO jobs(title, url, source, channel, duration,
+                                    status, created_at, updated_at)
+                   VALUES(?,?,?,?,?, 'queued', ?, ?)""",
+                (title, url, source, channel, duration, now, now),
+            )
+            return int(cur.lastrowid)
+
+    def get_job(self, job_id: int) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_jobs(self, status: str | None = None,
+                  limit: int = 500) -> list[dict[str, Any]]:
+        if status:
+            rows = self.conn.execute(
+                "SELECT * FROM jobs WHERE status=? ORDER BY created_at DESC LIMIT ?",
+                (status, limit),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def queued_jobs(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM jobs WHERE status='queued' ORDER BY id ASC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_job(self, job_id: int, **fields: Any) -> None:
+        if not fields:
+            return
+        fields["updated_at"] = now_iso()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        with self.transaction() as con:
+            con.execute(f"UPDATE jobs SET {cols} WHERE id=?",
+                        (*fields.values(), job_id))
+
+    def delete_job(self, job_id: int) -> None:
+        with self.transaction() as con:
+            con.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+
+    def reset_running_to_queued(self) -> int:
+        """Nach einem Neustart: hängende 'downloading' wieder einreihen."""
+        with self.transaction() as con:
+            cur = con.execute(
+                "UPDATE jobs SET status='queued', progress=0, speed=NULL, eta=NULL "
+                "WHERE status='downloading'"
+            )
+            return cur.rowcount
+
+    def stats(self) -> dict[str, Any]:
+        rows = self.conn.execute(
+            "SELECT status, COUNT(*) c, COALESCE(SUM(size_bytes),0) b "
+            "FROM jobs GROUP BY status"
+        ).fetchall()
+        out = {"queued": 0, "downloading": 0, "done": 0, "error": 0, "bytes": 0}
+        for r in rows:
+            out[r["status"]] = r["c"]
+            if r["status"] == "done":
+                out["bytes"] = r["b"]
+        out["total"] = sum(out[s] for s in ("queued", "downloading", "done", "error"))
+        return out
