@@ -50,6 +50,24 @@ def _safe_name(title: str) -> str:
     return name[:180]
 
 
+def _friendly_error(msg: str) -> str:
+    """Übersetzt häufige yt-dlp-Fehler in einen verständlichen Hinweis."""
+    low = msg.lower()
+    if "http 500" in low or "http 502" in low or "http 503" in low:
+        return ("Quelle antwortet mit HTTP 5xx. Bei YouTube hilft meist ein "
+                "aktuelleres yt-dlp oder ein späterer Versuch; ÖR-Mediathek-Links "
+                "funktionieren in der Regel. Rohmeldung: " + msg[:300])
+    if "sign in to confirm" in low or "not a bot" in low:
+        return ("YouTube verlangt eine Bestätigung (Bot-Schutz). Bitte später "
+                "erneut versuchen oder einen ÖR-Mediathek-Link nutzen. Rohmeldung: "
+                + msg[:300])
+    if "unsupported url" in low:
+        return ("URL wird nicht unterstützt. Bitte einen direkten Video-Link "
+                "(mp4/m3u8) oder eine Mediathek-/YouTube-Seite einfügen. Rohmeldung: "
+                + msg[:300])
+    return msg[:500]
+
+
 class DownloadWorker:
     """Hintergrund-Pool, der queued Jobs abarbeitet."""
 
@@ -88,6 +106,16 @@ class DownloadWorker:
 
     def refresh_settings(self) -> None:
         self._settings = config_mod.load(self.db)
+
+    def cancel(self, job_id: int) -> None:
+        """Laufenden yt-dlp-Prozess eines Jobs abbrechen (fürs Löschen)."""
+        with self._lock:
+            proc = self._pids.get(job_id)
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -132,6 +160,10 @@ class DownloadWorker:
             "--no-warnings",
             "--newline",
             "--continue",
+            "--no-playlist",            # youtu.be/x?list=… nur das Video, nicht die Liste
+            "--socket-timeout", "30",   # gegen endloses Hängen bei totem Stream
+            "--fragment-retries", "3",
+            "--concurrent-fragments", "4",  # HLS schneller bündeln
             "--retries", str(settings["retries"]),
             "-f", settings["format"],
             "--merge-output-format", "mp4",
@@ -159,6 +191,7 @@ class DownloadWorker:
                 return
             except subprocess.CalledProcessError as exc:
                 last_err = (exc.stderr or "").strip() or f"yt-dlp Exit {exc.returncode}"
+                last_err = _friendly_error(last_err)
                 log.warning("Job %s Versuch %d fehlgeschlagen: %s",
                             job_id, attempts, last_err[:200])
                 self.db.update_job(job_id, error=last_err[:500])

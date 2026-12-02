@@ -4,6 +4,7 @@ import { api } from "./api.js";
 // ── Download-Liste ─────────────────────────────────────────────────────────
 export function JobList({ jobs, loading, onChanged }) {
   const [filter, setFilter] = useState("all");
+  const [err, setErr] = useState(null);
 
   const shown = jobs.filter((j) => {
     if (filter === "all") return true;
@@ -12,11 +13,12 @@ export function JobList({ jobs, loading, onChanged }) {
   });
 
   async function remove(id) {
+    setErr(null);
     try {
       await api.deleteJob(id);
       onChanged();
-    } catch {
-      /* still ignorieren – Liste aktualisiert sich per Poll */
+    } catch (e) {
+      setErr(`Löschen fehlgeschlagen: ${e.message}`);
     }
   }
 
@@ -36,6 +38,7 @@ export function JobList({ jobs, loading, onChanged }) {
           ))}
         </div>
       </div>
+      {err && <p className="warn">{err}</p>}
 
       {loading && <p className="muted">Lade …</p>}
       {!loading && shown.length === 0 && (

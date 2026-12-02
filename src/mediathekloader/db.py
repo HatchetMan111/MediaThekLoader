@@ -127,26 +127,29 @@ class Database:
             return int(cur.lastrowid)
 
     def get_job(self, job_id: int) -> dict[str, Any] | None:
-        row = self.conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return dict(row) if row else None
 
     def list_jobs(self, status: str | None = None,
                   limit: int = 500) -> list[dict[str, Any]]:
-        if status:
-            rows = self.conn.execute(
-                "SELECT * FROM jobs WHERE status=? ORDER BY created_at DESC LIMIT ?",
-                (status, limit),
-            ).fetchall()
-        else:
-            rows = self.conn.execute(
-                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
-            ).fetchall()
+        with self._lock:
+            if status:
+                rows = self.conn.execute(
+                    "SELECT * FROM jobs WHERE status=? ORDER BY created_at DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
         return [dict(r) for r in rows]
 
     def queued_jobs(self) -> list[dict[str, Any]]:
-        rows = self.conn.execute(
-            "SELECT * FROM jobs WHERE status='queued' ORDER BY id ASC"
-        ).fetchall()
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM jobs WHERE status='queued' ORDER BY id ASC"
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def update_job(self, job_id: int, **fields: Any) -> None:
@@ -172,10 +175,11 @@ class Database:
             return cur.rowcount
 
     def stats(self) -> dict[str, Any]:
-        rows = self.conn.execute(
-            "SELECT status, COUNT(*) c, COALESCE(SUM(size_bytes),0) b "
-            "FROM jobs GROUP BY status"
-        ).fetchall()
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT status, COUNT(*) c, COALESCE(SUM(size_bytes),0) b "
+                "FROM jobs GROUP BY status"
+            ).fetchall()
         out = {"queued": 0, "downloading": 0, "done": 0, "error": 0, "bytes": 0}
         for r in rows:
             out[r["status"]] = r["c"]

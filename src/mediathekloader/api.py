@@ -165,6 +165,8 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         job = db.get_job(job_id)
         if not job:
             raise HTTPException(404, "Job nicht gefunden.")
+        # Laufenden Download abbrechen, dann Zeile löschen.
+        get_worker(db).cancel(job_id)
         db.delete_job(job_id)
         return {"deleted": job_id}
 

@@ -47,8 +47,9 @@ msg_info "Python-Umgebung"
 python3 -m venv "$APP_DIR/venv"
 "$APP_DIR/venv/bin/pip" install --quiet --upgrade pip >/dev/null
 "$APP_DIR/venv/bin/pip" install --quiet -r "$APP_DIR/requirements.txt"
-# yt-dlp als eigenständiges CLI in die venv (nicht nur als Bibliothek)
-"$APP_DIR/venv/bin/pip" install --quiet "yt-dlp>=2024.10.1"
+# yt-dlp aus den Debian-Paketen ist oft alt; pip holt die aktuelle Version.
+# YouTube/Mediathek-Extraktion bricht mit alten Versionen (HTTP 500) → immer aktuell.
+"$APP_DIR/venv/bin/pip" install --quiet --upgrade "yt-dlp"
 
 if [ -f "$APP_DIR/web/package.json" ]; then
   msg_info "Baue Web-Oberfläche (React + Vite)"
