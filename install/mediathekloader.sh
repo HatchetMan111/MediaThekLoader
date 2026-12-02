@@ -175,11 +175,19 @@ next_free_ctid() {
 # automatisch auf dem großen Pool, nie auf der Host-Root-Platte.
 pick_storage() {
   if [ -n "$CT_STORAGE" ]; then echo "$CT_STORAGE"; return; fi
-  local thin
-  thin="$(pvesm status 2>/dev/null | awk -F'[[:space:]]+' '$2=="thin" {print $1; exit}')"
-  if [ -n "$thin" ]; then echo "$thin"; return; fi
-  pvesm status 2>/dev/null | awk -F'[[:space:]]+' '$NF=="rootdir" {print $1; exit}' | head -1 \
-    || echo "local-lvm"
+  # Wichtig: KEIN -F'[[:space:]]+' – pvesm status rückt mit führenden Leerzeichen
+  # ein, wodurch ein explizites -F ein leeres erstes Feld erzeugt und alle
+  # Spalten verschiebt. Der Default-Modus von awk trimmt führenden Whitespace:
+  # $1=Name  $2=Typ (thin|dir|…)  $3=Status (active|…).
+  local name
+  name="$(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && $2=="thin" {print $1; exit}')"
+  [ -n "$name" ] || name="$(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && $2=="dir" {print $1; exit}')"
+  if [ -z "$name" ]; then
+    msg_error "Kein aktiver Storage (Typ thin/dir) gefunden. Verfügbare Storages:"
+    pvesm status 2>/dev/null | sed 's/^/    /' >&2 || true
+    die "Bitte Storage explizit angeben: --storage <name>"
+  fi
+  echo "$name"
 }
 
 pick_template() {
@@ -255,6 +263,7 @@ do_install() {
   ctid="${CT_ID:-$(next_free_ctid)}"
   CT_ID="$ctid"
   storage="$(pick_storage)"
+  [ -n "$storage" ] || die "Storage-Erkennung lieferte leeren Namen – bitte --storage <name> setzen"
   template="${CT_TEMPLATE:-$(pick_template)}"
 
   if [ "$MODE" = "update" ]; then
