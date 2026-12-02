@@ -138,7 +138,10 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 .chip.active { background: var(--panel2); color: var(--text); border-color: var(--accent); }
 
 .joblist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
-.job { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.job { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; gap: 12px; }
+.job .poster { width: 54px; height: 80px; object-fit: cover; border-radius: 6px; flex-shrink: 0; background: var(--bg); }
+.job .jobtop { flex: 1; min-width: 0; }
+.job .jobbody { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .job.done { border-color: rgba(53,196,106,0.4); }
 .job.error { border-color: rgba(239,91,91,0.5); }
 .jobtop { display: flex; justify-content: space-between; gap: 10px; }
@@ -173,6 +176,15 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 .field { display: flex; flex-direction: column; margin-bottom: 12px; gap: 4px; }
 .field .label { font-weight: 600; }
 .field .hint { color: var(--muted); font-size: 12px; }
+
+/* ── Jellyfin-Block ─────────────────────────────────────── */
+.jellyfin { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; margin-bottom: 14px; }
+.jellyfin h3 { margin: 0 0 6px; font-size: 13px; }
+.pathbox { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.pathbox .label { font-size: 12px; color: var(--muted); }
+.pathbox code { background: var(--bg); border: 1px solid var(--line); padding: 6px 9px; border-radius: 6px; font-size: 12px; word-break: break-all; }
+.jellyfin pre { background: var(--bg); border: 1px solid var(--line); padding: 8px; border-radius: 6px; overflow-x: auto; font-size: 11px; }
+.jellyfin summary { cursor: pointer; color: var(--accent); }
 
 @media (max-width: 860px) {
   .columns { grid-template-columns: 1fr; overflow-y: auto; }

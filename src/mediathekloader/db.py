@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   speed        TEXT,
   eta          TEXT,
   file_path    TEXT,
+  poster_path  TEXT,                            -- Vorschaubild (poster.jpg)
+  library_path TEXT,                            -- Jellyfin-Ordner der Datei
+  year         INTEGER,                          -- Erscheinungs-/Produktionsjahr
   size_bytes   INTEGER NOT NULL DEFAULT 0,
   error        TEXT,
   attempts     INTEGER NOT NULL DEFAULT 0,
@@ -85,7 +88,19 @@ class Database:
                 "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
             )
+            self._migrate()
             self.conn.commit()
+
+    def _migrate(self) -> None:
+        """Spalten nachziehen, die eine ältere DB noch nicht hat (Bestand)."""
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(jobs)")}
+        for col, decl in (
+            ("poster_path", "TEXT"),
+            ("library_path", "TEXT"),
+            ("year", "INTEGER"),
+        ):
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

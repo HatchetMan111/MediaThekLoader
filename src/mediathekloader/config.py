@@ -26,6 +26,9 @@ log = logging.getLogger("mediathekloader.config")
 DEFAULTS: dict[str, Any] = {
     # Ablage
     "download_dir": "/opt/mediathekloader/data/downloads",
+    "library_mode": "jellyfin",   # 'jellyfin' = <Titel> (<Jahr>)/… + poster.jpg + nfo
+    "write_thumbnails": 1,        # Vorschaubild laden + poster.jpg ablegen
+    "embed_metadata": 1,          # Titel/Poster in die MP4 einbetten
     # Worker
     "max_parallel": 2,            # gleichzeitige yt-dlp-Prozesse
     "format": "best",            # yt-dlp -f, "best" = beste verfügbare Qualität
@@ -39,11 +42,27 @@ DEFAULTS: dict[str, Any] = {
 SECRET_KEYS: frozenset[str] = frozenset()
 
 INT_KEYS = frozenset({"max_parallel", "retries", "search_limit", "search_age_days"})
+BOOL_KEYS = frozenset({"write_thumbnails", "embed_metadata"})
 
 FIELD_META: dict[str, dict[str, str]] = {
     "download_dir": {
         "label": "Zielordner",
         "hint": "Absoluter Pfad im Container. Dateien landen hier und sind über die UI erneut herunterladbar.",
+        "group": "Ablage",
+    },
+    "library_mode": {
+        "label": "Bibliotheks-Layout",
+        "hint": "'jellyfin' = pro Film ein Ordner <Titel> (<Jahr>) mit poster.jpg + nfo. 'flach' = alles in einen Ordner.",
+        "group": "Ablage",
+    },
+    "write_thumbnails": {
+        "label": "Vorschaubild laden",
+        "hint": "1 = poster.jpg neben der Datei ablegen (Jellyfin zeigt sie als Cover).",
+        "group": "Ablage",
+    },
+    "embed_metadata": {
+        "label": "Metadaten einbetten",
+        "hint": "1 = Titel und Poster zusätzlich in die MP4 schreiben (für Player ohne nfo).",
         "group": "Ablage",
     },
     "max_parallel": {
@@ -84,6 +103,17 @@ def _coerce(key: str, raw: Any) -> Any:
     default = DEFAULTS.get(key)
     if isinstance(raw, bool):
         return raw
+    if key in BOOL_KEYS:
+        if isinstance(raw, str):
+            low = raw.strip().lower()
+            if low in _TRUE:
+                return 1
+            if low in _FALSE:
+                return 0
+        try:
+            return 1 if int(raw) else 0
+        except (TypeError, ValueError):
+            return default
     if key in INT_KEYS:
         try:
             return int(float(raw))
@@ -94,6 +124,9 @@ def _coerce(key: str, raw: Any) -> Any:
 
 ENV_MAP = {
     "MEDIATHEKLOADER_DOWNLOAD_DIR": "download_dir",
+    "MEDIATHEKLOADER_LIBRARY_MODE": "library_mode",
+    "MEDIATHEKLOADER_WRITE_THUMBNAILS": "write_thumbnails",
+    "MEDIATHEKLOADER_EMBED_METADATA": "embed_metadata",
     "MEDIATHEKLOADER_MAX_PARALLEL": "max_parallel",
     "MEDIATHEKLOADER_FORMAT": "format",
     "MEDIATHEKLOADER_RETRIES": "retries",

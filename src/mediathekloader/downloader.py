@@ -114,7 +114,12 @@ class DownloadWorker:
         self.db.update_job(job_id, status="downloading", progress=0.0,
                            error=None, speed=None, eta=None)
 
-        outtmpl = str(download_dir / ("%(_title)s [%(id)s].%(ext)s"))
+        # Roh-Dateien landen erst in einem staging-Ordner; nach dem Download
+        # werden sie (bei library_mode= jellyfin) in <Titel> (<Jahr>) einsortiert.
+        staging = download_dir / ".staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        outtmpl = str(staging / ("%(_title)s [%(id)s].%(ext)s"))
+
         cmd = [
             "yt-dlp",
             "--no-warnings",
@@ -124,11 +129,16 @@ class DownloadWorker:
             "-f", settings["format"],
             "--merge-output-format", "mp4",
             "-o", outtmpl,
+            "--write-info-json",
             "--progress-template",
             "download:PROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
             "--print", "after_move:filepath",
-            job["url"],
         ]
+        if settings.get("write_thumbnails"):
+            cmd += ["--write-thumbnail", "--convert-thumbnails", "jpg"]
+        if settings.get("embed_metadata"):
+            cmd += ["--embed-metadata", "--embed-thumbnail"]
+        cmd.append(job["url"])
 
         attempts = 0
         max_attempts = max(1, int(settings["retries"]))
@@ -137,7 +147,7 @@ class DownloadWorker:
             attempts += 1
             self.db.update_job(job_id, attempts=attempts)
             try:
-                final_path = self._execute(cmd, job_id)
+                raw_path = self._execute(cmd, job_id)
             except _Stopped:
                 self.db.update_job(job_id, status="queued", progress=0.0)
                 return
@@ -149,11 +159,18 @@ class DownloadWorker:
                 if attempts < max_attempts:
                     time.sleep(2)
                 continue
-            # Erfolg
+            # Erfolg → in die Bibliothek einsortieren, Poster + nfo schreiben
+            try:
+                final_path, poster_path, year, library_path = self._organize(
+                    raw_path, job, settings, download_dir)
+            except Exception as exc:  # noqa: BLE001 – Layout-Fehler killt Job nicht
+                log.exception("Einsortieren fehlgeschlagen (Job %s): %s", job_id, exc)
+                final_path, poster_path, year, library_path = raw_path, None, None, None
             size = os.path.getsize(final_path) if os.path.exists(final_path) else 0
             self.db.update_job(
                 job_id, status="done", progress=100.0, speed=None, eta=None,
-                file_path=final_path, size_bytes=size, error=None,
+                file_path=final_path, poster_path=poster_path, year=year,
+                library_path=library_path, size_bytes=size, error=None,
                 finished_at=now_iso(),
             )
             log.info("Job %s fertig: %s (%d Bytes)", job_id, final_path, size)
@@ -161,6 +178,124 @@ class DownloadWorker:
 
         # Alle Versuche fehlgeschlagen
         self.db.update_job(job_id, status="error", error=(last_err or "Unbekannter Fehler")[:500])
+
+    # ------------------------------------------------- Einsortieren / Cover
+
+    def _organize(self, raw_path: str, job: dict[str, Any], settings: dict[str, Any],
+                  download_dir: Path) -> tuple[str, str | None, int | None, str | None]:
+        """Datei aus dem staging in die Bibliothek räumen.
+
+        Liest die von yt-dlp geschriebene `.info.json` (Titel, Jahr), legt bei
+        library_mode='jellyfin' einen Ordner `<Titel> (<Jahr>)` an, verschiebt
+        die MP4 dorthin, benennt das Thumbnail zu `poster.jpg` um und schreibt
+        eine kleine `.nfo`. Rückgabe: (final_path, poster_path, year, library_path).
+        """
+        src = Path(raw_path)
+        info = self._read_info(src)
+        title = (info.get("title") or job.get("title") or src.stem).strip()
+        year = self._extract_year(info, job)
+        title = _safe_name(title)
+
+        jellyfin = settings.get("library_mode") == "jellyfin"
+        if jellyfin:
+            folder_name = f"{title} ({year})" if year else title
+            lib_dir = download_dir / folder_name
+            lib_dir.mkdir(parents=True, exist_ok=True)
+            final = lib_dir / f"{folder_name}{src.suffix or '.mp4'}"
+            library_path = str(lib_dir)
+        else:
+            final = download_dir / src.name
+            library_path = None
+
+        # MP4 verschieben (staging → Ziel)
+        if src.resolve() != final.resolve():
+            src.replace(final)
+
+        # Thumbnail → poster.jpg neben der Datei
+        poster_path = None
+        if settings.get("write_thumbnails"):
+            poster_path = self._place_poster(src, final)
+
+        # .nfo schreiben (Titel/Jahr) – Jellyfin liest das ohne TMDb
+        if jellyfin:
+            self._write_nfo(final, title, year, info)
+
+        # info-json aufräumen (bleibt nur im staging, stört Jellyfin nicht)
+        self._cleanup_sidecars(src, final)
+        return str(final), poster_path, year, library_path
+
+    def _read_info(self, src: Path) -> dict[str, Any]:
+        import json
+
+        cand = src.with_suffix(src.suffix + ".info.json")
+        if not cand.exists():
+            cand = src.parent / (src.stem + ".info.json")
+        try:
+            return json.loads(cand.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return {}
+
+    @staticmethod
+    def _extract_year(info: dict[str, Any], job: dict[str, Any]) -> int | None:
+        # upload_date = YYYYMMDD; release_year kommt teils direkt
+        for key in ("release_year", "year"):
+            val = info.get(key)
+            if val:
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    pass
+        up = str(info.get("upload_date") or "")
+        if len(up) >= 4 and up[:4].isdigit():
+            return int(up[:4])
+        return None
+
+    def _place_poster(self, src: Path, final: Path) -> str | None:
+        # yt-dlp schreibt <name>.jpg (bzw. .webp) neben der Datei im staging.
+        for ext in (".jpg", ".jpeg", ".png", ".webp"):
+            cand = src.with_suffix(ext)
+            if cand.exists():
+                poster = final.with_name("poster.jpg")
+                try:
+                    cand.replace(poster)
+                    return str(poster)
+                except Exception:  # noqa: BLE001
+                    return None
+        return None
+
+    @staticmethod
+    def _write_nfo(final: Path, title: str, year: int | None, info: dict[str, Any]) -> None:
+        import html
+
+        nfo = final.with_suffix(".nfo")
+        y = f"<year>{year}</year>" if year else ""
+        plot = info.get("description") or ""
+        plot = html.escape(str(plot))[:2000]
+        nfo.write_text(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<movie>\n"
+            f"  <title>{html.escape(title)}</title>\n"
+            f"  {y}\n"
+            f"  <plot>{plot}</plot>\n"
+            "</movie>\n",
+            encoding="utf-8",
+        )
+
+    @staticmethod
+    def _cleanup_sidecars(src: Path, final: Path) -> None:
+        # Bewusst per startswith statt glob: der Dateiname kann Klammern
+        # enthalten ([abc123]), die glob als Zeichenklasse deuten würde.
+        prefix = src.stem
+        for p in src.parent.iterdir():
+            if not p.name.startswith(prefix):
+                continue
+            if p == src or p == final:
+                continue
+            if p.suffix in (".json", ".jpg", ".jpeg", ".png", ".webp"):
+                try:
+                    p.unlink()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _execute(self, cmd: list[str], job_id: int) -> str:
         """yt-dlp ausführen, Fortschritt parsen, finalen Pfad zurückgeben."""

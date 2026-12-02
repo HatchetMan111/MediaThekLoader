@@ -72,14 +72,34 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
 
     @app.get("/api/config")
     def get_config():
-        return config_mod.public_view(config_mod.load(db))
+        cfg = config_mod.load(db)
+        return {
+            "config": config_mod.public_view(cfg),
+            "jellyfin": {
+                "download_dir": cfg["download_dir"],
+                "library_mode": cfg["library_mode"],
+                "hint": ("Pfad im LXC. In Jellyfin als Medienordner einbinden – "
+                         "den Container-Ordner per pct-Bind-Mount oder NFS "
+                         "durchreichen."),
+            },
+        }
 
     @app.post("/api/config")
     def set_config(payload: dict):
         changed = config_mod.save(db, payload or {})
         get_worker(db).refresh_settings()
-        return {"changed": changed,
-                "config": config_mod.public_view(config_mod.load(db))}
+        cfg = config_mod.load(db)
+        return {
+            "changed": changed,
+            "config": config_mod.public_view(cfg),
+            "jellyfin": {
+                "download_dir": cfg["download_dir"],
+                "library_mode": cfg["library_mode"],
+                "hint": ("Pfad im LXC. In Jellyfin als Medienordner einbinden – "
+                         "den Container-Ordner per pct-Bind-Mount oder NFS "
+                         "durchreichen."),
+            },
+        }
 
     # ----------------------------------------------------------- Suche
 
@@ -162,6 +182,36 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
             raise HTTPException(410, "Datei fehlt auf der Platte.")
         return FileResponse(str(path), filename=path.name,
                             media_type="application/octet-stream")
+
+    @app.get("/api/poster/{job_id}")
+    def get_poster(job_id: int):
+        job = db.get_job(job_id)
+        if not job or not job.get("poster_path"):
+            raise HTTPException(404, "Kein Vorschaubild.")
+        path = Path(job["poster_path"])
+        if not path.exists():
+            raise HTTPException(410, "Vorschaubild fehlt.")
+        return FileResponse(str(path), media_type="image/jpeg")
+
+    # ----------------------------------------------------------- Bibliothek
+
+    @app.get("/api/library")
+    def library():
+        """Alle fertigen Dateien, gruppiert nach ihrem Jellyfin-Ordner."""
+        jobs = [j for j in db.list_jobs(status="done", limit=2000) if j.get("file_path")]
+        items = []
+        for j in jobs:
+            items.append({
+                "id": j["id"],
+                "title": j["title"],
+                "year": j.get("year"),
+                "library_path": j.get("library_path"),
+                "file_path": j["file_path"],
+                "size_bytes": j["size_bytes"],
+                "has_poster": bool(j.get("poster_path")),
+            })
+        return {"download_dir": config_mod.load(db)["download_dir"],
+                "count": len(items), "items": items}
 
     # ----------------------------------------------------------- Statisches UI
 

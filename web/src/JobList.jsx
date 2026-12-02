@@ -45,6 +45,10 @@ export function JobList({ jobs, loading, onChanged }) {
       <ul className="joblist">
         {shown.map((j) => (
           <li key={j.id} className={`job ${j.status}`}>
+            {j.status === "done" && j.poster_path && (
+              <img className="poster" src={api.posterUrl(j.id)} alt="" loading="lazy" />
+            )}
+            <div className="jobbody">
             <div className="jobtop">
               <div className="jobmeta">
                 <span className="title">{j.title}</span>
@@ -52,6 +56,7 @@ export function JobList({ jobs, loading, onChanged }) {
                   <span className={`status ${j.status}`}>{STATUS[j.status] || j.status}</span>
                   {j.channel && <span className="tag">{j.channel}</span>}
                   {j.size_bytes > 0 && <span className="tag">{fmtBytes(j.size_bytes)}</span>}
+                  {j.year ? <span className="tag">{j.year}</span> : null}
                 </span>
               </div>
               <div className="jobactions">
@@ -77,6 +82,7 @@ export function JobList({ jobs, loading, onChanged }) {
             {j.status === "error" && j.error && (
               <p className="errtext">{j.error}</p>
             )}
+            </div>
           </li>
         ))}
       </ul>

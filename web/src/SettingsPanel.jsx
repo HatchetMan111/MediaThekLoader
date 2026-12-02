@@ -10,11 +10,14 @@ export function SettingsPanel() {
   const [draft, setDraft] = useState({});
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [jellyfin, setJellyfin] = useState(null);
 
   useEffect(() => {
-    api.getConfig().then((c) => {
+    api.getConfig().then((r) => {
+      const c = r.config || r; // API liefert {config, jellyfin}
       setCfg(c);
       setDraft({ ...c });
+      setJellyfin(r.jellyfin || null);
     }).catch((e) => setMsg({ kind: "error", text: e.message }));
   }, []);
 
@@ -23,8 +26,10 @@ export function SettingsPanel() {
     setMsg(null);
     try {
       const r = await api.saveConfig(draft);
-      setCfg(r.config);
-      setDraft({ ...r.config });
+      const c = r.config || r;
+      setCfg(c);
+      setDraft({ ...c });
+      setJellyfin(r.jellyfin || jellyfin);
       setMsg({
         kind: "ok",
         text: r.changed.length
@@ -50,17 +55,51 @@ export function SettingsPanel() {
     <div className="panel settings">
       <h2>Einstellungen</h2>
       {msg && <div className={`notice ${msg.kind}`}>{msg.text}</div>}
+
+      {jellyfin && (
+        <div className="jellyfin">
+          <h3>Jellyfin einbinden</h3>
+          <p className="muted small">{jellyfin.hint}</p>
+          <div className="pathbox">
+            <span className="label">Medienordner im LXC</span>
+            <code>{jellyfin.download_dir}</code>
+          </div>
+          <p className="small">
+            Layout: <b>{jellyfin.library_mode === "jellyfin"
+              ? "Film-Ordner mit poster.jpg + nfo"
+              : "flach"}</b>. In Jellyfin diesen Ordner als
+            Medienbibliothek vom Typ „Filme“ hinzufügen.
+          </p>
+          <details className="small">
+            <summary>Bind-Mount in Jellyfin-Container (Beispiel)</summary>
+            <pre>pct set &lt;jellyfin-id&gt; -mp0 /opt/mediathekloader/data/downloads,mp=/media/mediathek</pre>
+            <p className="muted">
+              In Jellyfin dann <code>/media/mediathek</code> als Ordner wählen.
+              Bei einer Jellyfin-VM stattdessen NFS/SMB des LXC-Ordners nutzen.
+            </p>
+          </details>
+        </div>
+      )}
+
       {groups.map((g) => (
         <fieldset key={g.name}>
           <legend>{g.name}</legend>
           {g.keys.map((k) => (
             <label key={k} className="field">
               <span className="label">{META[k].label}</span>
-              <input
-                type="text"
-                value={draft[k] ?? ""}
-                onChange={(e) => setDraft((d) => ({ ...d, [k]: e.target.value }))}
-              />
+              {META[k].bool ? (
+                <input
+                  type="checkbox"
+                  checked={draft[k] === 1 || draft[k] === "1" || draft[k] === true}
+                  onChange={(e) => setDraft((d) => ({ ...d, [k]: e.target.checked ? 1 : 0 }))}
+                />
+              ) : (
+                <input
+                  type="text"
+                  value={draft[k] ?? ""}
+                  onChange={(e) => setDraft((d) => ({ ...d, [k]: e.target.value }))}
+                />
+              )}
               <span className="hint">{META[k].hint}</span>
             </label>
           ))}
@@ -82,6 +121,12 @@ export function SettingsPanel() {
 const META = {
   download_dir: { label: "Zielordner", group: "Ablage",
     hint: "Absoluter Pfad im Container. Dateien sind über die UI erneut herunterladbar." },
+  library_mode: { label: "Bibliotheks-Layout", group: "Ablage",
+    hint: "'jellyfin' = pro Film ein Ordner <Titel> (<Jahr>) mit poster.jpg + nfo. 'flach' = ein Ordner." },
+  write_thumbnails: { label: "Vorschaubild laden", group: "Ablage", bool: true,
+    hint: "poster.jpg neben der Datei ablegen (Jellyfin zeigt sie als Cover)." },
+  embed_metadata: { label: "Metadaten einbetten", group: "Ablage", bool: true,
+    hint: "Titel und Poster zusätzlich in die MP4 schreiben." },
   max_parallel: { label: "Parallele Downloads", group: "Worker",
     hint: "Wie viele Dateien gleichzeitig geladen werden (1–4)." },
   format: { label: "Qualität (yt-dlp -f)", group: "Worker",

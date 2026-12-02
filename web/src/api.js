@@ -32,4 +32,5 @@ export const api = {
     req("/api/jobs" + (status ? `?status=${encodeURIComponent(status)}` : "")),
   deleteJob: (id) => req(`/api/jobs/${id}`, { method: "DELETE" }),
   fileUrl: (id) => `/api/file/${id}`,
+  posterUrl: (id) => `/api/poster/${id}`,
 };

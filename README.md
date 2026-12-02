@@ -59,7 +59,41 @@ Optionen hinter dem schließenden Anführungszeichen:
    Das ist der verlässliche Weg, wenn der MVW-Suchcluster gerade wackelt.
 3. **Downloads** rechts: Status (Warteschlange → Lädt → Fertig/Fehler),
    Fortschritt, Tempo, ETA. Fertige Dateien über **Herunterladen** auf den PC.
-4. **Einstellungen**: Zielordner, parallele Downloads, Qualität, Wiederholungen.
+4. **Einstellungen**: Zielordner, Bibliotheks-Layout, Vorschaubild/Metadaten,
+   parallele Downloads, Qualität, Wiederholungen.
+
+---
+
+## 🍿 Jellyfin einbinden
+
+MediathekLoader legt die Dateien standardmäßig in einer Jellyfin-tauglichen
+Struktur ab:
+
+```
+downloads/
+  Tatort_ Der Test (2023)/
+    Tatort_ Der Test (2023).mp4
+    poster.jpg          ← Vorschaubild (Cover)
+    Tatort_ Der Test (2023).nfo   ← Titel + Jahr, ohne TMDb-Key lesbar
+```
+
+So erkennt Jellyfin **richtige Titel und Poster ganz ohne Scraper-Key**.
+
+**Pfad im LXC:** `/opt/mediathekloader/data/downloads`
+(Den genauen Wert zeigt die UI unter Einstellungen → Jellyfin.)
+
+**Einbinden in einen Jellyfin-Container** (gleicher Proxmox-Host):
+
+```bash
+pct set <jellyfin-id> -mp0 /opt/mediathekloader/data/downloads,mp=/media/mediathek
+```
+
+In Jellyfin dann `/media/mediathek` als Medienbibliothek vom Typ „Filme"
+hinzufügen. Läuft Jellyfin in einer **VM**, stattdessen den Ordner per NFS/SMB
+freigeben und dort mounten.
+
+> Das Layout lässt sich in den Einstellungen auf „flach" umstellen, wenn du
+> lieber einen einzigen Ordner hast (dann ohne poster/nfo pro Film).
 
 ---
 
@@ -75,6 +109,8 @@ Optionen hinter dem schließenden Anführungszeichen:
 | POST | `/api/jobs` | `{url,title}` oder `{urls:[...]}` → Warteschlange |
 | GET  | `/api/jobs` | Job-Liste (`?status=`) |
 | GET  | `/api/file/<id>` | fertige Datei herunterladen |
+| GET  | `/api/poster/<id>` | Vorschaubild (poster.jpg) |
+| GET  | `/api/library` | fertige Dateien, nach Jellyfin-Ordner gruppiert |
 
 ---
 

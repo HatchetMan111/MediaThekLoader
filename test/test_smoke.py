@@ -20,8 +20,10 @@ def test_db_roundtrip():
         assert jid > 0
         job = db.get_job(jid)
         assert job["status"] == "queued"
-        db.update_job(jid, status="done", progress=100.0, size_bytes=1234)
+        db.update_job(jid, status="done", progress=100.0, size_bytes=1234,
+                      poster_path="/x/poster.jpg", year=2020, library_path="/x/T (2020)")
         assert db.get_job(jid)["status"] == "done"
+        assert db.get_job(jid)["year"] == 2020
         stats = db.stats()
         assert stats["done"] == 1
         assert stats["bytes"] == 1234
@@ -73,9 +75,15 @@ def test_api_routes():
         # Datei gibt's noch nicht -> 409
         jid = jobs[0]["id"]
         assert client.get(f"/api/file/{jid}").status_code == 409
-        # Config lesen
-        cfg = client.get("/api/config").json()
-        assert "download_dir" in cfg
+        # Config lesen (neue Form: {config, jellyfin})
+        r = client.get("/api/config").json()
+        assert "config" in r and "jellyfin" in r
+        assert r["config"]["library_mode"] == "jellyfin"
+        assert r["jellyfin"]["download_dir"].endswith("downloads")
+        # Library + Poster ohne Datei -> leere Liste bzw. 404
+        lib = client.get("/api/library").json()
+        assert lib["count"] == 0
+        assert client.get(f"/api/poster/{jid}").status_code == 404
         print("✓ api routes")
 
 
