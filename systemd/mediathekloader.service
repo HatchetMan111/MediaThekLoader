@@ -10,6 +10,9 @@ User=mediathekloader
 Group=mediathekloader
 WorkingDirectory=/opt/mediathekloader
 EnvironmentFile=/opt/mediathekloader/.env
+# src-Layout: das Paket liegt unter src/mediathekloader – ohne diesen Pfad
+# findet `python -m mediathekloader.api` das Modul nicht.
+Environment=PYTHONPATH=/opt/mediathekloader/src
 # Port und Host aus der .env – api.py liest MEDIATHEKLOADER_PORT/HOST selbst,
 # deshalb steht hier kein --port (systemd expandiert keine Variablen in ExecStart).
 ExecStart=/opt/mediathekloader/venv/bin/python -m mediathekloader.api
