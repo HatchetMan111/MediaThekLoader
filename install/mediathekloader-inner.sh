@@ -78,7 +78,10 @@ chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 msg_info "Systemd-Einheit"
 cp "$APP_DIR/systemd/mediathekloader.service" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now mediathekloader.service >/dev/null 2>&1
+systemctl enable mediathekloader.service >/dev/null 2>&1 || true
+# Wichtig: restart statt bloßem enable --now. Läuft der Service schon (Update),
+# ist `--now` ein No-op und der alte Prozess mit altem Code bleibt im Speicher.
+systemctl restart mediathekloader.service >/dev/null 2>&1 || true
 
 msg_info "Warte auf API"
 for _ in $(seq 1 40); do
