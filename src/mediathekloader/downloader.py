@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -120,8 +121,11 @@ class DownloadWorker:
         staging.mkdir(parents=True, exist_ok=True)
         outtmpl = str(staging / ("%(_title)s [%(id)s].%(ext)s"))
 
+        # yt-dlp über DASSELBE Python aufrufen (venv), nicht als nacktes
+        # "yt-dlp" – der systemd-Service hat die venv nicht im PATH
+        # (ProtectSystem=full), wodurch "yt-dlp" nicht gefunden wird.
         cmd = [
-            "yt-dlp",
+            sys.executable, "-m", "yt_dlp",
             "--no-warnings",
             "--newline",
             "--continue",
