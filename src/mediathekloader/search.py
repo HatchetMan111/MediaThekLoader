@@ -83,17 +83,17 @@ def search(query: str, limit: int = 100, age_days: int = 200) -> dict[str, Any]:
     if not query:
         return {"ok": False, "results": [], "error": "Leere Suchanfrage.", "query": query}
 
-    # fields: ["channel","topic","title","description"] = so durchsucht die
-    # Weboberfläche den Volltext, wenn der Nutzer einen Freitext eintippt.
+    # fields: ["channel","topic","title"] = Volltext über Kanal/Thema/Titel.
+    # Fallstricke des MVW-Clusters (2026-12):
+    #  * "description" im Feld-Set → 0 Treffer (Begriff müsste in allen Feldern stehen)
+    #  * "sortBy"/"sortOrder" (jeder Wert) → HTTP 500 "Search query failed"
+    #  * "duration_min":0/"duration_max":0 → 0 Treffer
+    # Sicher sind nur: queries, size, offset, future.
     payload = {
         "queries": [
-            {"fields": ["channel", "topic", "title", "description"], "query": query}
+            {"fields": ["channel", "topic", "title"], "query": query}
         ],
-        "sortBy": "will_be_deleted",
-        "sortOrder": "desc",
         "future": 0,
-        "duration_min": 0,
-        "duration_max": 0,
         "offset": 0,
         "size": max(1, min(int(limit), 10000)),
     }
@@ -110,6 +110,10 @@ def search(query: str, limit: int = 100, age_days: int = 200) -> dict[str, Any]:
         return {"ok": False, "results": [], "error": f"MVW: {msg}", "query": query}
 
     raw = data.get("result") or []
+    # Die API liefert {result:{results:[...], queryInfo:{...}}} – früher auch
+    # mal eine flache Liste. Beides unterstützen.
+    if isinstance(raw, dict):
+        raw = raw.get("results") or []
     results: list[dict[str, Any]] = []
     for item in raw:
         url = item.get("url_video") or item.get("url_video_s") or item.get("url")
