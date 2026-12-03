@@ -69,7 +69,8 @@ export function JobList({ jobs, loading, onChanged }) {
                 {j.status === "error" && (
                   <button className="btn tiny" onClick={() => retry(j.id)}>Erneut</button>
                 )}
-                <button className="btn tiny ghost" onClick={() => remove(j.id)}>✕</button>
+                <button className="btn tiny danger" title="Datei und Job löschen"
+                        onClick={() => remove(j.id)}>🗑 Löschen</button>
               </div>
             </div>
 
