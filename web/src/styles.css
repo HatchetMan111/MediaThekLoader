@@ -142,6 +142,9 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 }
 .qual:hover { border-color: var(--accent); color: var(--accent); }
 .qual .qsize { color: var(--muted); font-size: 11px; }
+.qual.best { border-color: var(--ok); color: var(--ok); background: rgba(53,196,106,0.08); }
+.qual.best:hover { border-color: var(--ok); color: var(--ok); background: rgba(53,196,106,0.16); }
+.qual .qbest { color: var(--ok); font-size: 11px; }
 
 /* ── Jobliste ───────────────────────────────────────────── */
 .listhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }

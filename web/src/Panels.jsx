@@ -89,6 +89,10 @@ export function SearchPanel({ onCreated }) {
               {adding ? "Füge hinzu …" : `Auswahl laden (${selCount})`}
             </button>
           </div>
+          <p className="muted small">
+            ★ = höchste Qualität (wird standardmäßig geladen). Die anderen Chips
+            sind geringere Auflösungen zum Umschalten.
+          </p>
           <ul className="results">
             {results.map((r, i) => (
               <li key={i} className={selected[i] ? "sel" : ""}>
@@ -103,9 +107,13 @@ export function SearchPanel({ onCreated }) {
                   {r.qualities?.length > 0 && (
                     <span className="quals">
                       {r.qualities.map((q, qi) => (
-                        <button key={qi} className="qual" title="Diese Qualität laden"
+                        <button key={qi}
+                                className={qi === 0 ? "qual best" : "qual"}
+                                title={qi === 0 ? "Höchste Qualität (Standard) laden"
+                                                : "Diese (niedrigere) Qualität laden"}
                                 onClick={() => addOne(r, q)}>
                           {q.label}
+                          {qi === 0 && <span className="qbest">★</span>}
                           {q.size ? <span className="qsize">{fmtBytes(q.size)}</span> : null}
                         </button>
                       ))}
