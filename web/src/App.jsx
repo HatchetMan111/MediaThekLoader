@@ -3,6 +3,7 @@ import { api } from "./api.js";
 import { SearchPanel, LinkPanel } from "./Panels.jsx";
 import { JobList } from "./JobList.jsx";
 import { SettingsPanel } from "./SettingsPanel.jsx";
+import { FileManager } from "./FileManager.jsx";
 
 // ── kleine Helfer ──────────────────────────────────────────────────────────
 function fmtDuration(sec) {
@@ -35,17 +36,19 @@ const STATUS_LABEL = {
 
 // ── App ────────────────────────────────────────────────────────────────────
 export default function App() {
-  const [tab, setTab] = useState("downloads"); // downloads | settings
+  const [tab, setTab] = useState("downloads"); // downloads | files | settings
   const [jobs, setJobs] = useState([]);
   const [stats, setStats] = useState(null);
+  const [disk, setDisk] = useState(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState(null);
 
   const refresh = useCallback(async () => {
     try {
-      const [j, s] = await Promise.all([api.listJobs(), api.stats()]);
+      const [j, s, d] = await Promise.all([api.listJobs(), api.stats(), api.disk()]);
       setJobs(j);
       setStats(s);
+      setDisk(d);
     } catch (e) {
       setNotice({ kind: "error", text: `Laden fehlgeschlagen: ${e.message}` });
     } finally {
@@ -88,6 +91,8 @@ export default function App() {
         <nav className="tabs">
           <button className={tab === "downloads" ? "tab active" : "tab"}
                   onClick={() => setTab("downloads")}>Downloads</button>
+          <button className={tab === "files" ? "tab active" : "tab"}
+                  onClick={() => setTab("files")}>Dateien</button>
           <button className={tab === "settings" ? "tab active" : "tab"}
                   onClick={() => setTab("settings")}>Einstellungen</button>
         </nav>
@@ -97,6 +102,12 @@ export default function App() {
             <span className="pill">{stats.queued + stats.downloading} offen</span>
             {stats.error > 0 && <span className="pill err">{stats.error} Fehler</span>}
             <span className="pill">{fmtBytes(stats.bytes)}</span>
+            {disk && (
+              <span className={disk.free_mb < disk.min_free_mb ? "pill err" : "pill"}
+                    title="Freier Speicher im Zielordner">
+                💽 {disk.free_mb >= 1024 ? `${(disk.free_mb / 1024).toFixed(1)} GB` : `${disk.free_mb} MB`} frei
+              </span>
+            )}
           </div>
         )}
       </header>
@@ -115,6 +126,12 @@ export default function App() {
           </section>
           <section className="col right">
             <JobList jobs={jobs} loading={loading} onChanged={refresh} />
+          </section>
+        </div>
+      ) : tab === "files" ? (
+        <div className="columns">
+          <section className="col right" style={{ gridColumn: "1 / -1" }}>
+            <FileManager />
           </section>
         </div>
       ) : (

@@ -31,6 +31,7 @@ DEFAULTS: dict[str, Any] = {
     "embed_metadata": 1,          # Titel/Poster in die MP4 einbetten
     # Worker
     "max_parallel": 2,            # gleichzeitige yt-dlp-Prozesse
+    "min_free_mb": 500,          # Platten-Wächter: Download stoppen unter X MB frei
     "format": "best",            # yt-dlp -f, "best" = beste verfügbare Qualität
     "retries": 3,                # Wiederholungen pro Download bei Fehler
     # Suche
@@ -41,7 +42,7 @@ DEFAULTS: dict[str, Any] = {
 # Werte, die niemand zurückgeschrieben bekommt (hier aktuell keine).
 SECRET_KEYS: frozenset[str] = frozenset()
 
-INT_KEYS = frozenset({"max_parallel", "retries", "search_limit", "search_age_days"})
+INT_KEYS = frozenset({"max_parallel", "retries", "search_limit", "search_age_days", "min_free_mb"})
 BOOL_KEYS = frozenset({"write_thumbnails", "embed_metadata"})
 
 FIELD_META: dict[str, dict[str, str]] = {
@@ -68,6 +69,11 @@ FIELD_META: dict[str, dict[str, str]] = {
     "max_parallel": {
         "label": "Parallele Downloads",
         "hint": "Wie viele Dateien gleichzeitig geladen werden (1–4).",
+        "group": "Worker",
+    },
+    "min_free_mb": {
+        "label": "Platten-Wächter (MB frei)",
+        "hint": "Unter diesem freien Speicher wird kein Download gestartet (verhindert volllaufende Platte). 0 = aus.",
         "group": "Worker",
     },
     "format": {

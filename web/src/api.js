@@ -33,4 +33,11 @@ export const api = {
   deleteJob: (id) => req(`/api/jobs/${id}`, { method: "DELETE" }),
   fileUrl: (id) => `/api/file/${id}`,
   posterUrl: (id) => `/api/poster/${id}`,
+  disk: () => req("/api/disk"),
+  listFiles: (path = "") =>
+    req("/api/files" + (path ? `?path=${encodeURIComponent(path)}` : "")),
+  fileDownloadUrl: (path) =>
+    `/api/files/download?path=${encodeURIComponent(path)}`,
+  deleteFile: (path) =>
+    req("/api/files/delete", { method: "POST", body: JSON.stringify({ path }) }),
 };

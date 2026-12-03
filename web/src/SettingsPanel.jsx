@@ -129,6 +129,8 @@ const META = {
     hint: "Titel und Poster zusätzlich in die MP4 schreiben." },
   max_parallel: { label: "Parallele Downloads", group: "Worker",
     hint: "Wie viele Dateien gleichzeitig geladen werden (1–4)." },
+  min_free_mb: { label: "Platten-Wächter (MB frei)", group: "Worker",
+    hint: "Unter diesem freien Speicher wird kein Download gestartet. 0 = aus." },
   format: { label: "Qualität (yt-dlp -f)", group: "Worker",
     hint: "'best' = beste verfügbare. Für die Mediathek meist 'best'." },
   retries: { label: "Wiederholungen", group: "Worker",

@@ -41,6 +41,13 @@ HOST = os.environ.get("MEDIATHEKLOADER_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MEDIATHEKLOADER_PORT", "8780"))
 
 
+def _dir_size(p: Path) -> int:
+    try:
+        return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _is_playlist(url: str, override) -> bool:
     """Playlist erkennen: explizite Angabe gewinnt, sonst an der URL (`list=`)."""
     if override is not None:
@@ -288,6 +295,89 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
             })
         return {"download_dir": config_mod.load(db)["download_dir"],
                 "count": len(items), "items": items}
+
+    # ----------------------------------------------------------- Platte / Dateien
+
+    def _safe_path(rel: str) -> Path:
+        """rel-Pfad sicher unter download_dir auflösen (kein Path-Traversal)."""
+        base = Path(config_mod.load(db)["download_dir"]).resolve()
+        target = (base / (rel or "")).resolve()
+        if base != target and base not in target.parents:
+            raise HTTPException(400, "Ungültiger Pfad.")
+        return target
+
+    @app.get("/api/disk")
+    def disk():
+        import shutil
+
+        cfg = config_mod.load(db)
+        d = Path(cfg["download_dir"])
+        d.mkdir(parents=True, exist_ok=True)
+        usage = shutil.disk_usage(str(d))
+        return {
+            "download_dir": cfg["download_dir"],
+            "min_free_mb": cfg.get("min_free_mb", 0),
+            "free_mb": int(usage.free / (1024 * 1024)),
+            "total_mb": int(usage.total / (1024 * 1024)),
+            "used_mb": int(usage.used / (1024 * 1024)),
+        }
+
+    @app.get("/api/files")
+    def list_files(path: str = ""):
+        target = _safe_path(path)
+        if not target.exists():
+            raise HTTPException(404, "Ordner nicht gefunden.")
+        if not target.is_dir():
+            target = target.parent
+        base = Path(config_mod.load(db)["download_dir"]).resolve()
+        entries = []
+        for p in sorted(target.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+            if p.name == ".staging":
+                continue
+            rel = str(p.relative_to(base))
+            try:
+                size = _dir_size(p) if p.is_dir() else p.stat().st_size
+                mtime = p.stat().st_mtime
+            except Exception:  # noqa: BLE001
+                size, mtime = 0, 0
+            entries.append({"name": p.name, "path": rel, "is_dir": p.is_dir(),
+                            "size": size, "mtime": mtime})
+        return {"path": str(target.relative_to(base)), "entries": entries}
+
+    @app.get("/api/files/download")
+    def download_file(path: str):
+        import shutil
+        import tempfile
+
+        target = _safe_path(path)
+        if not target.exists():
+            raise HTTPException(404, "Datei nicht gefunden.")
+        if target.is_dir():
+            tmp = Path(tempfile.mkdtemp()) / f"{target.name}.zip"
+            shutil.make_archive(str(tmp.with_suffix("")), "zip", root_dir=str(target))
+            return FileResponse(str(tmp), filename=f"{target.name}.zip",
+                                media_type="application/zip")
+        return FileResponse(str(target), filename=target.name,
+                            media_type="application/octet-stream")
+
+    @app.post("/api/files/delete")
+    def delete_file(payload: dict):
+        import shutil
+
+        target = _safe_path((payload or {}).get("path", ""))
+        base = Path(config_mod.load(db)["download_dir"]).resolve()
+        if target == base:
+            raise HTTPException(400, "Basisordner kann nicht gelöscht werden.")
+        if not target.exists():
+            raise HTTPException(404, "Nicht gefunden.")
+        try:
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(500, f"Löschen fehlgeschlagen: {exc}") from exc
+        return {"deleted": str(target)}
 
     # ----------------------------------------------------------- Statisches UI
 

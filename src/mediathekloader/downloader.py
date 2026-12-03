@@ -63,6 +63,15 @@ def _path_size(path: str) -> int:
     return 0
 
 
+def _free_mb(path: Path) -> int | None:
+    """Freier Speicher (MB) des Dateisystems, auf dem `path` liegt."""
+    try:
+        import shutil
+        return int(shutil.disk_usage(str(path)).free / (1024 * 1024))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _friendly_error(msg: str) -> str:
     """Übersetzt häufige yt-dlp-Fehler in einen verständlichen Hinweis."""
     low = msg.lower()
@@ -152,6 +161,17 @@ class DownloadWorker:
         job_id = job["id"]
         download_dir = Path(settings["download_dir"])
         download_dir.mkdir(parents=True, exist_ok=True)
+
+        # Platten-Wächter: vor dem Start prüfen, ob genug frei ist.
+        min_mb = int(settings.get("min_free_mb", 0))
+        if min_mb > 0:
+            free_mb = _free_mb(download_dir)
+            if free_mb is not None and free_mb < min_mb:
+                msg = (f"Zu wenig freier Speicher: {free_mb} MB frei, "
+                       f"{min_mb} MB nötig. Download nicht gestartet.")
+                log.warning("Job %s: %s", job_id, msg)
+                self.db.update_job(job_id, status="error", error=msg)
+                return
 
         self.db.update_job(job_id, status="downloading", progress=0.0,
                            error=None, speed=None, eta=None)
