@@ -41,6 +41,50 @@ HOST = os.environ.get("MEDIATHEKLOADER_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MEDIATHEKLOADER_PORT", "8780"))
 
 
+def _purge_job_files(job: dict) -> None:
+    """Dateien eines Jobs von der Platte löschen (MP4, Poster, nfo, Ordner)."""
+    removed: list[str] = []
+    fp = job.get("file_path")
+    if fp:
+        for cand in (Path(fp), Path(fp).with_suffix(".nfo")):
+            try:
+                if cand.exists():
+                    cand.unlink()
+                    removed.append(str(cand))
+            except Exception:  # noqa: BLE001
+                pass
+    pp = job.get("poster_path")
+    if pp:
+        try:
+            p = Path(pp)
+            if p.exists():
+                p.unlink()
+                removed.append(str(p))
+        except Exception:  # noqa: BLE001
+            pass
+    # Jellyfin-Ordner entfernen, wenn er jetzt leer ist
+    lp = job.get("library_path")
+    if lp:
+        try:
+            d = Path(lp)
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+        except Exception:  # noqa: BLE001
+            pass
+    # job-eigenes staging aufräumen
+    if fp:
+        try:
+            stage = Path(fp).parent
+            if stage.name == str(job["id"]) and stage.parent.name == ".staging":
+                for p in stage.iterdir():
+                    p.unlink()
+                stage.rmdir()
+        except Exception:  # noqa: BLE001
+            pass
+    if removed:
+        log.info("Job %s: Dateien gelöscht: %s", job["id"], removed)
+
+
 def create_app(db_path: str = DB_PATH) -> FastAPI:
     app = FastAPI(
         title="MediathekLoader",
@@ -165,8 +209,10 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         job = db.get_job(job_id)
         if not job:
             raise HTTPException(404, "Job nicht gefunden.")
-        # Laufenden Download abbrechen, dann Zeile löschen.
+        # Laufenden Download abbrechen, Zeile löschen UND Dateien von der Platte
+        # entfernen (sonst läuft die kleine Root-Disk voll).
         get_worker(db).cancel(job_id)
+        _purge_job_files(job)
         db.delete_job(job_id)
         return {"deleted": job_id}
 

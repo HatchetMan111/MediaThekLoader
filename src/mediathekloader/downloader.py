@@ -155,6 +155,14 @@ class DownloadWorker:
         # (ProtectSystem=full), wodurch "yt-dlp" nicht gefunden wird.
         # KEIN --print: das impliziert --quiet und unterdrückt die
         # --progress-template-Ausgabe → UI bliebe bei 0 %.
+        # Format: "best" ist bei YouTube problematisch (kein Merge möglich) →
+        # "bestvideo*+bestaudio/best" nimmt getrennte Streams und fällt auf best
+        # zurück, wenn kein Merge geht. Für die Mediathek liefert das ebenfalls
+        # die beste verfügbare Qualität.
+        fmt = settings["format"]
+        if fmt in ("best", "", None):
+            fmt = "bestvideo*+bestaudio/best"
+
         cmd = [
             sys.executable, "-m", "yt_dlp",
             "--no-warnings",
@@ -163,9 +171,9 @@ class DownloadWorker:
             "--no-playlist",            # youtu.be/x?list=… nur das Video, nicht die Liste
             "--socket-timeout", "30",   # gegen endloses Hängen bei totem Stream
             "--fragment-retries", "3",
-            "--concurrent-fragments", "4",  # HLS schneller bündeln
+            "--concurrent-fragments", "2",  # HLS bündeln (2 = ruhigere Fortschrittsanzeige)
             "--retries", str(settings["retries"]),
-            "-f", settings["format"],
+            "-f", fmt,
             "--merge-output-format", "mp4",
             "-o", outtmpl,
             "--write-info-json",
@@ -175,7 +183,10 @@ class DownloadWorker:
         if settings.get("write_thumbnails"):
             cmd += ["--write-thumbnail", "--convert-thumbnails", "jpg"]
         if settings.get("embed_metadata"):
-            cmd += ["--embed-metadata", "--embed-thumbnail"]
+            # Nur Metadaten einbetten, KEIN --embed-thumbnail: das schlägt bei
+            # manchen Quellen als "Postprocessing: Conversion failed!" fehl.
+            # poster.jpg + nfo übernehmen das Cover für Jellyfin ohnehin.
+            cmd += ["--embed-metadata"]
         cmd.append(job["url"])
 
         attempts = 0
@@ -195,6 +206,7 @@ class DownloadWorker:
                 log.warning("Job %s Versuch %d fehlgeschlagen: %s",
                             job_id, attempts, last_err[:200])
                 self.db.update_job(job_id, error=last_err[:500])
+                self._cleanup_staging(staging)  # .part/.temp wegräumen
                 if attempts < max_attempts:
                     time.sleep(2)
                 continue
@@ -205,6 +217,7 @@ class DownloadWorker:
             except Exception as exc:  # noqa: BLE001 – Layout-Fehler killt Job nicht
                 log.exception("Einsortieren fehlgeschlagen (Job %s): %s", job_id, exc)
                 final_path, poster_path, year, library_path = raw_path, None, None, None
+            self._cleanup_staging(staging)  # leeren staging-Ordner entfernen
             size = os.path.getsize(final_path) if os.path.exists(final_path) else 0
             self.db.update_job(
                 job_id, status="done", progress=100.0, speed=None, eta=None,
@@ -216,7 +229,23 @@ class DownloadWorker:
             return
 
         # Alle Versuche fehlgeschlagen
+        self._cleanup_staging(staging)
         self.db.update_job(job_id, status="error", error=(last_err or "Unbekannter Fehler")[:500])
+
+    @staticmethod
+    def _cleanup_staging(staging: Path) -> None:
+        """job-eigenen staging-Ordner leeren (Dateien + .part) und entfernen."""
+        try:
+            if not staging.is_dir():
+                return
+            for p in staging.iterdir():
+                try:
+                    p.unlink()
+                except Exception:  # noqa: BLE001
+                    pass
+            staging.rmdir()
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------- Einsortieren / Cover
 
