@@ -298,7 +298,12 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
 
         @app.get("/")
         def index():
-            return FileResponse(str(WEB_DIST / "index.html"))
+            # no-cache: der Browser soll die aktuelle UI holen (Assets sind
+            # gehasht, dürfen lange cachen – nur das HTML muss frisch sein).
+            return FileResponse(
+                str(WEB_DIST / "index.html"),
+                headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+            )
 
     return app
 
