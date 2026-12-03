@@ -114,6 +114,10 @@ class DownloadWorker:
             t = threading.Thread(target=self._loop, name=f"dl-{i}", daemon=True)
             t.start()
             self._threads.append(t)
+        # Watchlist-Prüfer (Serien-Abos) im Hintergrund.
+        wt = threading.Thread(target=self._watch_loop, name="watch", daemon=True)
+        wt.start()
+        self._threads.append(wt)
         log.info("Download-Worker gestartet (%d Threads)", len(self._threads))
 
     def stop(self) -> None:
@@ -141,6 +145,10 @@ class DownloadWorker:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
+            self.refresh_settings()
+            if self._settings.get("paused"):
+                self._stop.wait(2.0)   # pausiert: keine neuen Downloads
+                continue
             jobs = self.db.queued_jobs()
             if not jobs:
                 self._stop.wait(2.0)
@@ -152,6 +160,56 @@ class DownloadWorker:
                 log.exception("Worker-Fehler bei Job %s: %s", job["id"], exc)
                 self.db.update_job(job["id"], status="error",
                                    error=f"{type(exc).__name__}: {exc}")
+
+    # ----------------------------------------------------------- Watchlist
+
+    def _watch_loop(self) -> None:
+        while not self._stop.is_set():
+            self.refresh_settings()
+            interval = max(1, int(self._settings.get("watch_interval_min", 60))) * 60
+            self._stop.wait(interval)
+            if self._stop.is_set():
+                return
+            try:
+                self.run_watches()
+            except Exception as exc:  # noqa: BLE001
+                log.exception("Watchlist-Lauf fehlgeschlagen: %s", exc)
+
+    def run_watches(self) -> int:
+        """Alle aktiven Abos prüfen, neue (ungesehene) Treffer einreihen."""
+        from . import search as search_mod
+
+        total = 0
+        settings = self._settings
+        for w in self.db.list_watches():
+            if not w.get("active"):
+                continue
+            res = search_mod.search(w["query"],
+                                    limit=int(settings.get("search_limit", 100)),
+                                    age_days=int(settings.get("search_age_days", 200)))
+            if not res.get("ok"):
+                log.warning("Abo '%s': Suche fehlgeschlagen: %s", w["query"], res.get("error"))
+                self.db.touch_watch(w["id"], 0)
+                continue
+            seen = self.db.seen_urls(w["id"])
+            added = 0
+            for it in res["results"]:
+                url = it.get("url")
+                if not url or url in seen:
+                    continue
+                q = (it.get("qualities") or [{}])[0]
+                self.db.add_job(
+                    title=f"{it['title']} · {q.get('label', '')}".strip(" ·"),
+                    url=q.get("url") or url, source="watch",
+                    channel=it.get("channel"), duration=it.get("duration"))
+                self.db.mark_seen(w["id"], url)
+                seen.add(url)
+                added += 1
+            self.db.touch_watch(w["id"], added)
+            total += added
+            if added:
+                log.info("Abo '%s': %d neue Folge(n) eingereiht", w["query"], added)
+        return total
 
     # ----------------------------------------------------------- Ein Download
 

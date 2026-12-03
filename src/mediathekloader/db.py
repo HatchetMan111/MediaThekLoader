@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   channel      TEXT,
   duration     INTEGER,                         -- Sekunden, wenn bekannt
   is_playlist  INTEGER NOT NULL DEFAULT 0,      -- 1 = ganze Playlist/Serie laden
+  priority     INTEGER NOT NULL DEFAULT 0,      -- höhere Zahl = weiter vorn
   status       TEXT NOT NULL DEFAULT 'queued',  -- queued|downloading|done|error
   progress     REAL NOT NULL DEFAULT 0,         -- 0..100
   speed        TEXT,
@@ -62,6 +63,21 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS watchlist (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  query       TEXT NOT NULL,
+  active      INTEGER NOT NULL DEFAULT 1,
+  last_check  TEXT,
+  last_added  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS watch_seen (
+  watch_id INTEGER NOT NULL,
+  url      TEXT NOT NULL,
+  PRIMARY KEY (watch_id, url)
+);
 """
 
 
@@ -100,6 +116,7 @@ class Database:
             ("library_path", "TEXT"),
             ("year", "INTEGER"),
             ("is_playlist", "INTEGER NOT NULL DEFAULT 0"),
+            ("priority", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
@@ -118,17 +135,28 @@ class Database:
 
     def add_job(self, title: str, url: str, source: str = "link",
                 channel: str | None = None, duration: int | None = None,
-                is_playlist: bool = False) -> int:
+                is_playlist: bool = False, priority: int = 0) -> int:
         now = now_iso()
         with self.transaction() as con:
             cur = con.execute(
                 """INSERT INTO jobs(title, url, source, channel, duration,
-                                    is_playlist, status, created_at, updated_at)
-                   VALUES(?,?,?,?,?,?, 'queued', ?, ?)""",
+                                    is_playlist, priority, status, created_at, updated_at)
+                   VALUES(?,?,?,?,?,?,?, 'queued', ?, ?)""",
                 (title, url, source, channel, duration,
-                 1 if is_playlist else 0, now, now),
+                 1 if is_playlist else 0, priority, now, now),
             )
             return int(cur.lastrowid)
+
+    def bump_priority(self, job_id: int) -> int:
+        """Job auf höchste Priorität heben. Rückgabe: neue Priorität."""
+        with self.transaction() as con:
+            top = con.execute(
+                "SELECT COALESCE(MAX(priority),0) FROM jobs WHERE status='queued'"
+            ).fetchone()[0]
+            newp = int(top) + 1
+            con.execute("UPDATE jobs SET priority=?, updated_at=? WHERE id=?",
+                        (newp, now_iso(), job_id))
+            return newp
 
     def get_job(self, job_id: int) -> dict[str, Any] | None:
         with self._lock:
@@ -152,9 +180,53 @@ class Database:
     def queued_jobs(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self.conn.execute(
-                "SELECT * FROM jobs WHERE status='queued' ORDER BY id ASC"
+                "SELECT * FROM jobs WHERE status='queued' ORDER BY priority DESC, id ASC"
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # -------------------------------------------------------------- Watchlist
+
+    def add_watch(self, query: str) -> int:
+        now = now_iso()
+        with self.transaction() as con:
+            cur = con.execute(
+                "INSERT INTO watchlist(query, active, created_at) VALUES(?,1,?)",
+                (query, now),
+            )
+            return int(cur.lastrowid)
+
+    def list_watches(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM watchlist ORDER BY id ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_watch(self, watch_id: int) -> None:
+        with self.transaction() as con:
+            con.execute("DELETE FROM watch_seen WHERE watch_id=?", (watch_id,))
+            con.execute("DELETE FROM watchlist WHERE id=?", (watch_id,))
+
+    def mark_seen(self, watch_id: int, url: str) -> None:
+        with self.transaction() as con:
+            con.execute(
+                "INSERT OR IGNORE INTO watch_seen(watch_id, url) VALUES(?,?)",
+                (watch_id, url),
+            )
+
+    def seen_urls(self, watch_id: int) -> set[str]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT url FROM watch_seen WHERE watch_id=?", (watch_id,)
+            ).fetchall()
+        return {r["url"] for r in rows}
+
+    def touch_watch(self, watch_id: int, added: int) -> None:
+        with self.transaction() as con:
+            con.execute(
+                "UPDATE watchlist SET last_check=?, last_added=? WHERE id=?",
+                (now_iso(), added, watch_id),
+            )
 
     def update_job(self, job_id: int, **fields: Any) -> None:
         if not fields:

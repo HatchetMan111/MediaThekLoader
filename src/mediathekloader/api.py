@@ -132,7 +132,9 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
 
     @app.get("/api/stats")
     def stats():
-        return db.stats()
+        s = db.stats()
+        s["paused"] = bool(config_mod.load(db).get("paused"))
+        return s
 
     # ----------------------------------------------------------- Konfiguration
 
@@ -241,6 +243,49 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         _purge_job_files(job)
         db.delete_job(job_id)
         return {"deleted": job_id}
+
+    @app.post("/api/jobs/{job_id}/bump")
+    def bump_job(job_id: int):
+        if not db.get_job(job_id):
+            raise HTTPException(404, "Job nicht gefunden.")
+        return {"priority": db.bump_priority(job_id)}
+
+    # ----------------------------------------------------------- Queue-Steuerung
+
+    @app.post("/api/queue/pause")
+    def queue_pause():
+        config_mod.save(db, {"paused": 1})
+        get_worker(db).refresh_settings()
+        return {"paused": True}
+
+    @app.post("/api/queue/resume")
+    def queue_resume():
+        config_mod.save(db, {"paused": 0})
+        get_worker(db).refresh_settings()
+        return {"paused": False}
+
+    # ----------------------------------------------------------- Watchlist (Abos)
+
+    @app.get("/api/watch")
+    def list_watch():
+        return db.list_watches()
+
+    @app.post("/api/watch")
+    def add_watch(payload: dict):
+        q = ((payload or {}).get("query") or "").strip()
+        if not q:
+            raise HTTPException(400, "Leere Anfrage.")
+        return {"id": db.add_watch(q)}
+
+    @app.delete("/api/watch/{watch_id}")
+    def del_watch(watch_id: int):
+        db.delete_watch(watch_id)
+        return {"deleted": watch_id}
+
+    @app.post("/api/watch/run")
+    def run_watch():
+        added = get_worker(db).run_watches()
+        return {"added": added}
 
     # ----------------------------------------------------------- Datei
 

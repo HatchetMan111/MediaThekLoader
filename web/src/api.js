@@ -40,4 +40,14 @@ export const api = {
     `/api/files/download?path=${encodeURIComponent(path)}`,
   deleteFile: (path) =>
     req("/api/files/delete", { method: "POST", body: JSON.stringify({ path }) }),
+  // Queue-Steuerung
+  pause: () => req("/api/queue/pause", { method: "POST" }),
+  resume: () => req("/api/queue/resume", { method: "POST" }),
+  bump: (id) => req(`/api/jobs/${id}/bump`, { method: "POST" }),
+  // Watchlist
+  listWatch: () => req("/api/watch"),
+  addWatch: (query) =>
+    req("/api/watch", { method: "POST", body: JSON.stringify({ query }) }),
+  deleteWatch: (id) => req(`/api/watch/${id}`, { method: "DELETE" }),
+  runWatch: () => req("/api/watch/run", { method: "POST" }),
 };

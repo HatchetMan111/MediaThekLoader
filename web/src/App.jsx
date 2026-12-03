@@ -4,6 +4,8 @@ import { SearchPanel, LinkPanel } from "./Panels.jsx";
 import { JobList } from "./JobList.jsx";
 import { SettingsPanel } from "./SettingsPanel.jsx";
 import { FileManager } from "./FileManager.jsx";
+import { Watchlist } from "./Watchlist.jsx";
+import { Gallery } from "./Gallery.jsx";
 
 // ── kleine Helfer ──────────────────────────────────────────────────────────
 function fmtDuration(sec) {
@@ -78,6 +80,16 @@ export default function App() {
     refresh();
   };
 
+  const togglePause = async () => {
+    try {
+      if (stats?.paused) await api.resume();
+      else await api.pause();
+      await refresh();
+    } catch (e) {
+      setNotice({ kind: "error", text: e.message });
+    }
+  };
+
   return (
     <div className="app">
       <header className="topbar">
@@ -91,13 +103,21 @@ export default function App() {
         <nav className="tabs">
           <button className={tab === "downloads" ? "tab active" : "tab"}
                   onClick={() => setTab("downloads")}>Downloads</button>
+          <button className={tab === "gallery" ? "tab active" : "tab"}
+                  onClick={() => setTab("gallery")}>Vorschauliste</button>
           <button className={tab === "files" ? "tab active" : "tab"}
                   onClick={() => setTab("files")}>Dateien</button>
+          <button className={tab === "watch" ? "tab active" : "tab"}
+                  onClick={() => setTab("watch")}>Abos</button>
           <button className={tab === "settings" ? "tab active" : "tab"}
                   onClick={() => setTab("settings")}>Einstellungen</button>
         </nav>
         {stats && (
           <div className="statline">
+            <button className={stats.paused ? "btn tiny resume" : "btn tiny"}
+                    onClick={togglePause}>
+              {stats.paused ? "▶ Fortsetzen" : "⏸ Pause"}
+            </button>
             <span className="pill">{stats.done} fertig</span>
             <span className="pill">{stats.queued + stats.downloading} offen</span>
             {stats.error > 0 && <span className="pill err">{stats.error} Fehler</span>}
@@ -132,6 +152,21 @@ export default function App() {
         <div className="columns">
           <section className="col right" style={{ gridColumn: "1 / -1" }}>
             <FileManager />
+          </section>
+        </div>
+      ) : tab === "gallery" ? (
+        <div className="columns">
+          <section className="col right" style={{ gridColumn: "1 / -1" }}>
+            <Gallery jobs={jobs} loading={loading} onChanged={refresh} />
+          </section>
+        </div>
+      ) : tab === "watch" ? (
+        <div className="columns">
+          <section className="col left">
+            <Watchlist onChanged={refresh} />
+          </section>
+          <section className="col right">
+            <JobList jobs={jobs} loading={loading} onChanged={refresh} />
           </section>
         </div>
       ) : (

@@ -212,6 +212,22 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 .filelist .fsize { color: var(--muted); font-size: 12px; }
 .filelist .factions { display: flex; gap: 6px; flex-shrink: 0; }
 
+/* ── Galerie (Vorschauliste) ────────────────────────────── */
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; overflow-y: auto; }
+.gallery .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+.gallery .card img { width: 100%; height: 120px; object-fit: cover; background: var(--bg); }
+.gallery .noimg { width: 100%; height: 120px; display: grid; place-items: center; background: var(--bg); font-size: 28px; opacity: 0.5; }
+.gallery .cardbody { padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.gallery .ctitle { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gallery .cmeta { font-size: 11px; color: var(--muted); }
+.gallery .cactions { display: flex; gap: 4px; margin-top: 4px; }
+
+/* ── Abos (Watchlist) ───────────────────────────────────── */
+.watchlist { list-style: none; margin: 12px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.watchlist li { display: flex; align-items: center; gap: 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.watchlist .wtitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.resume { background: rgba(53,196,106,0.15); color: var(--ok); border-color: var(--ok); }
+
 /* Hilfe-Block URL-Quelle */
 .help { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
 .help summary { cursor: pointer; color: var(--accent); font-size: 13px; }

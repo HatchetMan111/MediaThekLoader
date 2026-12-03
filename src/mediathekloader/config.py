@@ -32,6 +32,8 @@ DEFAULTS: dict[str, Any] = {
     # Worker
     "max_parallel": 2,            # gleichzeitige yt-dlp-Prozesse
     "min_free_mb": 500,          # Platten-Wächter: Download stoppen unter X MB frei
+    "paused": 0,                 # 1 = Warteschlange pausiert (keine neuen Downloads)
+    "watch_interval_min": 60,    # Watchlist-Prüfintervall in Minuten
     "format": "best",            # yt-dlp -f, "best" = beste verfügbare Qualität
     "retries": 3,                # Wiederholungen pro Download bei Fehler
     # Suche
@@ -42,8 +44,9 @@ DEFAULTS: dict[str, Any] = {
 # Werte, die niemand zurückgeschrieben bekommt (hier aktuell keine).
 SECRET_KEYS: frozenset[str] = frozenset()
 
-INT_KEYS = frozenset({"max_parallel", "retries", "search_limit", "search_age_days", "min_free_mb"})
-BOOL_KEYS = frozenset({"write_thumbnails", "embed_metadata"})
+INT_KEYS = frozenset({"max_parallel", "retries", "search_limit", "search_age_days",
+                      "min_free_mb", "watch_interval_min"})
+BOOL_KEYS = frozenset({"write_thumbnails", "embed_metadata", "paused"})
 
 FIELD_META: dict[str, dict[str, str]] = {
     "download_dir": {

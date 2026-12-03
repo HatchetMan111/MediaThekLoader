@@ -22,6 +22,15 @@ export function JobList({ jobs, loading, onChanged }) {
     }
   }
 
+  async function bump(id) {
+    try {
+      await api.bump(id);
+      onChanged();
+    } catch (e) {
+      setErr(`Priorität ändern fehlgeschlagen: ${e.message}`);
+    }
+  }
+
   return (
     <div className="panel fill">
       <div className="listhead">
@@ -64,6 +73,10 @@ export function JobList({ jobs, loading, onChanged }) {
                 </span>
               </div>
               <div className="jobactions">
+                {j.status === "queued" && (
+                  <button className="btn tiny" title="Nach vorn (höchste Priorität)"
+                          onClick={() => bump(j.id)}>↑</button>
+                )}
                 {j.status === "done" && j.file_path && (
                   <a className="btn tiny" href={api.fileUrl(j.id)} download>
                     {j.is_playlist ? "Playlist (ZIP)" : "Herunterladen"}
