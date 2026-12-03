@@ -225,6 +225,12 @@ export function LinkPanel({ onCreated }) {
             <b>YouTube</b> &amp; andere Seiten: die <b>Seiten-URL</b> des Videos
             genügt – yt-dlp erkennt die direkte Mediendatei selbst.
           </li>
+          <li>
+            <b>YouTube-Playlist / Serie:</b> die <b>Playlist-URL</b> einfügen
+            (sie enthält <code>list=…</code>). Die App lädt dann
+            <b>alle Videos der Liste</b> in einen Ordner; über
+            „Playlist (ZIP)" bekommst du alles als eine Datei auf den PC.
+          </li>
         </ul>
         <p className="muted">
           Tipp: Für die Mediathek am einfachsten die <b>Suche links</b> nutzen –

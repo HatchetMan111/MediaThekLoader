@@ -41,18 +41,33 @@ HOST = os.environ.get("MEDIATHEKLOADER_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MEDIATHEKLOADER_PORT", "8780"))
 
 
+def _is_playlist(url: str, override) -> bool:
+    """Playlist erkennen: explizite Angabe gewinnt, sonst an der URL (`list=`)."""
+    if override is not None:
+        return bool(override)
+    u = (url or "").lower()
+    return ("list=" in u) or ("/playlist" in u) or ("&index=" in u and "list=" in u)
+
+
 def _purge_job_files(job: dict) -> None:
     """Dateien eines Jobs von der Platte löschen (MP4, Poster, nfo, Ordner)."""
+    import shutil
+
     removed: list[str] = []
     fp = job.get("file_path")
     if fp:
-        for cand in (Path(fp), Path(fp).with_suffix(".nfo")):
-            try:
-                if cand.exists():
-                    cand.unlink()
-                    removed.append(str(cand))
-            except Exception:  # noqa: BLE001
-                pass
+        p = Path(fp)
+        try:
+            if p.is_dir():
+                shutil.rmtree(p)          # Playlist-Ordner
+                removed.append(str(p))
+            else:
+                for cand in (p, Path(fp).with_suffix(".nfo")):
+                    if cand.exists():
+                        cand.unlink()
+                        removed.append(str(cand))
+        except Exception:  # noqa: BLE001
+            pass
     pp = job.get("poster_path")
     if pp:
         try:
@@ -174,12 +189,15 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
                     channel = entry.get("channel")
                     duration = entry.get("duration")
                     source = entry.get("source", "search")
+                    playlist = entry.get("playlist")
                 else:
                     url, title, channel, duration, source = str(entry), str(entry), None, None, "link"
+                    playlist = None
                 if not url:
                     continue
                 created.append(db.add_job(title=title, url=url, source=source,
-                                          channel=channel, duration=duration))
+                                          channel=channel, duration=duration,
+                                          is_playlist=_is_playlist(url, playlist)))
         else:
             url = payload.get("url")
             if not url:
@@ -190,6 +208,7 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
                 source=payload.get("source", "link"),
                 channel=payload.get("channel"),
                 duration=payload.get("duration"),
+                is_playlist=_is_playlist(url, payload.get("playlist")),
             ))
         return {"created": created}
 
@@ -228,6 +247,15 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         path = Path(job["file_path"])
         if not path.exists():
             raise HTTPException(410, "Datei fehlt auf der Platte.")
+        if path.is_dir():
+            # Playlist = Ordner → als ZIP ausliefern.
+            import shutil
+            import tempfile
+
+            tmp = Path(tempfile.mkdtemp()) / f"{path.name}.zip"
+            shutil.make_archive(str(tmp.with_suffix("")), "zip", root_dir=str(path))
+            return FileResponse(str(tmp), filename=f"{path.name}.zip",
+                                media_type="application/zip")
         return FileResponse(str(path), filename=path.name,
                             media_type="application/octet-stream")
 

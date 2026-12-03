@@ -50,6 +50,19 @@ def _safe_name(title: str) -> str:
     return name[:180]
 
 
+def _path_size(path: str) -> int:
+    """Größe einer Datei oder Summe eines Ordners (Playlist)."""
+    p = Path(path)
+    try:
+        if p.is_dir():
+            return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+        if p.exists():
+            return p.stat().st_size
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
 def _friendly_error(msg: str) -> str:
     """Übersetzt häufige yt-dlp-Fehler in einen verständlichen Hinweis."""
     low = msg.lower()
@@ -148,7 +161,12 @@ class DownloadWorker:
         # ohne --print (das --quiet impliziert und den Fortschritt verschluckt).
         staging = download_dir / ".staging" / str(job_id)
         staging.mkdir(parents=True, exist_ok=True)
-        outtmpl = str(staging / ("%(_title)s [%(id)s].%(ext)s"))
+        is_pl = bool(job.get("is_playlist"))
+        if is_pl:
+            # Playlist: pro Video eine Datei mit fortlaufendem Index.
+            outtmpl = str(staging / "%(playlist_index)02d - %(title)s.%(ext)s")
+        else:
+            outtmpl = str(staging / ("%(_title)s [%(id)s].%(ext)s"))
 
         # yt-dlp über DASSELBE Python aufrufen (venv), nicht als nacktes
         # "yt-dlp" – der systemd-Service hat die venv nicht im PATH
@@ -168,7 +186,8 @@ class DownloadWorker:
             "--no-warnings",
             "--newline",
             "--continue",
-            "--no-playlist",            # youtu.be/x?list=… nur das Video, nicht die Liste
+            # Playlist oder Einzelvideo: --no-playlist würde die Liste abschneiden.
+            "--yes-playlist" if is_pl else "--no-playlist",
             "--socket-timeout", "30",   # gegen endloses Hängen bei totem Stream
             "--fragment-retries", "3",
             "--concurrent-fragments", "2",  # HLS bündeln (2 = ruhigere Fortschrittsanzeige)
@@ -196,7 +215,7 @@ class DownloadWorker:
             attempts += 1
             self.db.update_job(job_id, attempts=attempts)
             try:
-                raw_path = self._execute(cmd, job_id, staging)
+                raw_path = self._execute(cmd, job_id, staging, is_pl)
             except _Stopped:
                 self.db.update_job(job_id, status="queued", progress=0.0)
                 return
@@ -210,15 +229,20 @@ class DownloadWorker:
                 if attempts < max_attempts:
                     time.sleep(2)
                 continue
-            # Erfolg → in die Bibliothek einsortieren, Poster + nfo schreiben
+            # Erfolg → in die Bibliothek einsortieren (Playlist = ganzer Ordner)
             try:
-                final_path, poster_path, year, library_path = self._organize(
-                    raw_path, job, settings, download_dir)
+                if is_pl:
+                    final_path, poster_path, year, library_path = self._finalize_playlist(
+                        staging, job, download_dir)
+                else:
+                    final_path, poster_path, year, library_path = self._organize(
+                        raw_path, job, settings, download_dir)
             except Exception as exc:  # noqa: BLE001 – Layout-Fehler killt Job nicht
                 log.exception("Einsortieren fehlgeschlagen (Job %s): %s", job_id, exc)
                 final_path, poster_path, year, library_path = raw_path, None, None, None
-            self._cleanup_staging(staging)  # leeren staging-Ordner entfernen
-            size = os.path.getsize(final_path) if os.path.exists(final_path) else 0
+            if not is_pl:
+                self._cleanup_staging(staging)  # leeren staging-Ordner entfernen
+            size = _path_size(final_path)
             self.db.update_job(
                 job_id, status="done", progress=100.0, speed=None, eta=None,
                 file_path=final_path, poster_path=poster_path, year=year,
@@ -231,6 +255,35 @@ class DownloadWorker:
         # Alle Versuche fehlgeschlagen
         self._cleanup_staging(staging)
         self.db.update_job(job_id, status="error", error=(last_err or "Unbekannter Fehler")[:500])
+
+    def _finalize_playlist(self, staging: Path, job: dict[str, Any],
+                           download_dir: Path) -> tuple[str, None, int | None, str]:
+        """Playlist-Staging-Ordner in die Bibliothek verschieben.
+
+        Rückgabe: (pfad-zum-Ordner, None, jahr, ordner). Der Ordner enthält
+        alle Folgen; /api/file zippt ihn beim Download.
+        """
+        name = _safe_name(job.get("title") or "Playlist")
+        dest = download_dir / name
+        if dest.exists():
+            dest = download_dir / f"{name} [{job['id']}]"
+        dest.mkdir(parents=True, exist_ok=True)
+        year: int | None = None
+        for p in sorted(staging.iterdir()):
+            if p.is_file():
+                if p.suffix == ".info.json" and year is None:
+                    try:
+                        import json
+                        info = json.loads(p.read_text(encoding="utf-8"))
+                        year = self._extract_year(info, job)
+                    except Exception:  # noqa: BLE001
+                        pass
+                p.replace(dest / p.name)
+        try:
+            staging.rmdir()
+        except Exception:  # noqa: BLE001
+            pass
+        return str(dest), None, year, str(dest)
 
     @staticmethod
     def _cleanup_staging(staging: Path) -> None:
@@ -365,11 +418,12 @@ class DownloadWorker:
                 except Exception:  # noqa: BLE001
                     pass
 
-    def _execute(self, cmd: list[str], job_id: int, staging: Path) -> str:
+    def _execute(self, cmd: list[str], job_id: int, staging: Path,
+                 is_playlist: bool = False) -> str:
         """yt-dlp ausführen, Fortschritt parsen, finalen Pfad zurückgeben.
 
-        Der finale Pfad wird aus dem job-eigenen staging-Ordner bestimmt
-        (staging/<id>/) – die größte Video-Datei darin ist das Ergebnis.
+        Einzelvideo: größte Video-Datei im staging-Ordner.
+        Playlist: der staging-Ordner selbst (enthält alle Folgen).
         """
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -395,6 +449,8 @@ class DownloadWorker:
             err = proc.stderr.read() if proc.stderr else ""
             raise subprocess.CalledProcessError(proc.returncode, cmd, stderr=err)
 
+        if is_playlist:
+            return str(staging)
         final_path = self._find_media(staging)
         if not final_path:
             raise subprocess.CalledProcessError(

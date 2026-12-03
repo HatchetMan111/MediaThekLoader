@@ -57,6 +57,7 @@ export function JobList({ jobs, loading, onChanged }) {
                 <span className="title">{j.title}</span>
                 <span className="tags">
                   <span className={`status ${j.status}`}>{STATUS[j.status] || j.status}</span>
+                  {j.is_playlist ? <span className="tag pl">Playlist</span> : null}
                   {j.channel && <span className="tag">{j.channel}</span>}
                   {j.size_bytes > 0 && <span className="tag">{fmtBytes(j.size_bytes)}</span>}
                   {j.year ? <span className="tag">{j.year}</span> : null}
@@ -64,7 +65,9 @@ export function JobList({ jobs, loading, onChanged }) {
               </div>
               <div className="jobactions">
                 {j.status === "done" && j.file_path && (
-                  <a className="btn tiny" href={api.fileUrl(j.id)} download>Herunterladen</a>
+                  <a className="btn tiny" href={api.fileUrl(j.id)} download>
+                    {j.is_playlist ? "Playlist (ZIP)" : "Herunterladen"}
+                  </a>
                 )}
                 {j.status === "error" && (
                   <button className="btn tiny" onClick={() => retry(j.id)}>Erneut</button>

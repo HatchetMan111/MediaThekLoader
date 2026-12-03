@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   source       TEXT NOT NULL DEFAULT 'link',   -- 'search' | 'link'
   channel      TEXT,
   duration     INTEGER,                         -- Sekunden, wenn bekannt
+  is_playlist  INTEGER NOT NULL DEFAULT 0,      -- 1 = ganze Playlist/Serie laden
   status       TEXT NOT NULL DEFAULT 'queued',  -- queued|downloading|done|error
   progress     REAL NOT NULL DEFAULT 0,         -- 0..100
   speed        TEXT,
@@ -98,6 +99,7 @@ class Database:
             ("poster_path", "TEXT"),
             ("library_path", "TEXT"),
             ("year", "INTEGER"),
+            ("is_playlist", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
@@ -115,14 +117,16 @@ class Database:
     # -------------------------------------------------------------- Jobs
 
     def add_job(self, title: str, url: str, source: str = "link",
-                channel: str | None = None, duration: int | None = None) -> int:
+                channel: str | None = None, duration: int | None = None,
+                is_playlist: bool = False) -> int:
         now = now_iso()
         with self.transaction() as con:
             cur = con.execute(
                 """INSERT INTO jobs(title, url, source, channel, duration,
-                                    status, created_at, updated_at)
-                   VALUES(?,?,?,?,?, 'queued', ?, ?)""",
-                (title, url, source, channel, duration, now, now),
+                                    is_playlist, status, created_at, updated_at)
+                   VALUES(?,?,?,?,?,?, 'queued', ?, ?)""",
+                (title, url, source, channel, duration,
+                 1 if is_playlist else 0, now, now),
             )
             return int(cur.lastrowid)
 
