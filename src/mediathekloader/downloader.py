@@ -167,9 +167,11 @@ class DownloadWorker:
         while not self._stop.is_set():
             self.refresh_settings()
             interval = max(1, int(self._settings.get("watch_interval_min", 60))) * 60
-            self._stop.wait(interval)
-            if self._stop.is_set():
-                return
+            # In kleinen Stücken schlafen, damit Config-Änderungen schneller greifen
+            for _ in range(interval // 10):
+                if self._stop.is_set():
+                    return
+                self._stop.wait(10)
             try:
                 self.run_watches()
             except Exception as exc:  # noqa: BLE001
@@ -413,7 +415,7 @@ class DownloadWorker:
         # Thumbnail → poster.jpg neben der Datei
         poster_path = None
         if settings.get("write_thumbnails"):
-            poster_path = self._place_poster(src, final)
+            poster_path = self._place_poster(final)
 
         # .nfo schreiben (Titel/Jahr) – Jellyfin liest das ohne TMDb
         if jellyfin:
@@ -449,10 +451,15 @@ class DownloadWorker:
             return int(up[:4])
         return None
 
-    def _place_poster(self, src: Path, final: Path) -> str | None:
-        # yt-dlp schreibt <name>.jpg (bzw. .webp) neben der Datei im staging.
+    def _place_poster(self, final: Path) -> str | None:
+        """Thumbnail zu poster.jpg neben der finalen Datei verschieben.
+
+        yt-dlp schreibt das Thumbnail neben die Videodatei im staging.
+        Da das Video bereits nach `final` verschoben wurde, liegt das
+        Thumbnail nun neben `final` (mit demselben Stem, anderer Extension).
+        """
         for ext in (".jpg", ".jpeg", ".png", ".webp"):
-            cand = src.with_suffix(ext)
+            cand = final.with_suffix(ext)
             if cand.exists():
                 poster = final.with_name("poster.jpg")
                 try:

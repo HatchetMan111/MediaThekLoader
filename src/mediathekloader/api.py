@@ -346,10 +346,20 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
     def _safe_path(rel: str) -> Path:
         """rel-Pfad sicher unter download_dir auflösen (kein Path-Traversal)."""
         base = Path(config_mod.load(db)["download_dir"]).resolve()
+        # Frühzeitige Prüfung: keine Path-Traversal-Sequenzen
+        if ".." in Path(rel).parts:
+            raise HTTPException(400, "Ungültiger Pfad (Path Traversal).")
         target = (base / (rel or "")).resolve()
+        # Nach resolve(): Ziel muss innerhalb von base liegen
         if base != target and base not in target.parents:
             raise HTTPException(400, "Ungültiger Pfad.")
         return target
+
+    def _dir_size(p: Path) -> int:
+        try:
+            return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+        except Exception:  # noqa: BLE001
+            return 0
 
     @app.get("/api/disk")
     def disk():

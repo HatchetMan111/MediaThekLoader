@@ -1,5 +1,7 @@
-import React from "react";
+import React, { useState, useMemo } from "react";
 import { api } from "./api.js";
+
+const PAGE_SIZE = 24;
 
 function fmtBytes(b) {
   if (!b) return "";
@@ -12,6 +14,14 @@ function fmtBytes(b) {
 // ── Top-Vorschauliste: Poster-Galerie der fertigen Downloads ─────────────────
 export function Gallery({ jobs, loading, onChanged }) {
   const done = jobs.filter((j) => j.status === "done");
+  const [page, setPage] = useState(0);
+
+  const visible = useMemo(() => {
+    const start = page * PAGE_SIZE;
+    return done.slice(start, start + PAGE_SIZE);
+  }, [done, page]);
+
+  const hasMore = (page + 1) * PAGE_SIZE < done.length;
 
   return (
     <div className="panel fill">
@@ -23,7 +33,7 @@ export function Gallery({ jobs, loading, onChanged }) {
         <p className="muted">Noch keine fertigen Downloads. Starte einen Download.</p>
       )}
       <div className="gallery">
-        {done.map((j) => (
+        {visible.map((j) => (
           <div className="card" key={j.id}>
             {j.poster_path ? (
               <img src={api.posterUrl(j.id)} alt="" loading="lazy" />
@@ -43,6 +53,11 @@ export function Gallery({ jobs, loading, onChanged }) {
           </div>
         ))}
       </div>
+      {hasMore && (
+        <button className="btn" onClick={() => setPage(p => p + 1)}>
+          Mehr laden ({done.length - (page + 1) * PAGE_SIZE} weitere)
+        </button>
+      )}
     </div>
   );
 

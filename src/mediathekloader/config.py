@@ -31,9 +31,9 @@ DEFAULTS: dict[str, Any] = {
     "embed_metadata": 1,          # Titel/Poster in die MP4 einbetten
     # Worker
     "max_parallel": 2,            # gleichzeitige yt-dlp-Prozesse
-    "min_free_mb": 500,          # Platten-Wächter: Download stoppen unter X MB frei
-    "paused": 0,                 # 1 = Warteschlange pausiert (keine neuen Downloads)
-    "watch_interval_min": 60,    # Watchlist-Prüfintervall in Minuten
+    "min_free_mb": 1024,          # Platten-Wächter: Download stoppen unter X MB frei
+    "paused": 0,                  # 1 = Warteschlange pausiert (keine neuen Downloads)
+    "watch_interval_min": 30,     # Abo-Prüfintervall in Minuten
     "format": "best",            # yt-dlp -f, "best" = beste verfügbare Qualität
     "retries": 3,                # Wiederholungen pro Download bei Fehler
     # Suche

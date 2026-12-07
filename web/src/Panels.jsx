@@ -38,7 +38,10 @@ export function SearchPanel({ onCreated }) {
         return {
           url: q?.url || it.url,
           title: q?.label ? `${it.title} · ${q.label}` : it.title,
-          channel: it.channel, duration: it.duration, source: "search",
+          channel: it.channel,
+          duration: it.duration,
+          source: "search",
+          playlist: (it.url || "").includes("list=") || (it.url || "").includes("/playlist"),
         };
       });
       await api.addJobs({ urls });
@@ -178,7 +181,13 @@ export function LinkPanel({ onCreated }) {
     setBusy(true);
     setErr(null);
     try {
-      await api.addJobs({ urls: urls.map((u) => ({ url: u, source: "link" })) });
+      await api.addJobs({
+        urls: urls.map((u) => ({
+          url: u,
+          source: "link",
+          playlist: u.includes("list=") || u.includes("/playlist"),
+        })),
+      });
       setText("");
       onCreated();
     } catch (e) {

@@ -74,8 +74,11 @@ export function JobList({ jobs, loading, onChanged }) {
               </div>
               <div className="jobactions">
                 {j.status === "queued" && (
-                  <button className="btn tiny" title="Nach vorn (höchste Priorität)"
-                          onClick={() => bump(j.id)}>↑</button>
+                  <>
+                    <span className="priority-badge" title="Priorität">{j.priority || 0}</span>
+                    <button className="btn tiny" title="Nach vorn (höchste Priorität)"
+                            onClick={() => bump(j.id)}>↑</button>
+                  </>
                 )}
                 {j.status === "done" && j.file_path && (
                   <a className="btn tiny" href={api.fileUrl(j.id)} download>
