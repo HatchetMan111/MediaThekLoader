@@ -29,8 +29,12 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
+import urllib.error
+import urllib.parse
+import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional, Tuple
 
 from . import config as config_mod
 from .db import Database, now_iso
@@ -42,6 +46,37 @@ _PROGRESS_RE = re.compile(
     r"\[download\]\s+([\d.]+)%.*?(?:at\s+([\d.]+\w+/s))?(?:\s+ETA\s+([\d:]+))?"
 )
 
+# TMDb API
+_TMDB_BASE = "https://api.themoviedb.org/3"
+_TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
+
+# TVDb API (v4)
+_TVDB_BASE = "https://api4.thetvdb.com/v4"
+
+# Serien-Erkennung: gängige Patterns für SxxExx, Staffel X Folge Y, etc.
+_SERIES_PATTERNS = [
+    # S01E02, s01e02, S1E2
+    (re.compile(r"\b[Ss](\d{1,2})[Ee](\d{1,2})\b"), lambda m: (int(m.group(1)), int(m.group(2)))),
+    # Staffel 1 Folge 2, Staffel 01 Folge 02
+    (re.compile(r"\b[Ss]taffel\s+(\d{1,2})\s+[Ff]olge\s+(\d{1,2})\b"), lambda m: (int(m.group(1)), int(m.group(2)))),
+    # 1x02, 01x02
+    (re.compile(r"\b(\d{1,2})x(\d{1,2})\b"), lambda m: (int(m.group(1)), int(m.group(2)))),
+    # Episode 2 (Staffel 1 implizit)
+    (re.compile(r"\b[Ee]pisode\s+(\d{1,2})\b"), lambda m: (1, int(m.group(1)))),
+    # Folge 2
+    (re.compile(r"\b[Ff]olge\s+(\d{1,2})\b"), lambda m: (1, int(m.group(1)))),
+]
+
+# Patterns um Serientitel zu extrahieren (alles vor SxxExx/Staffel/Folge)
+_TITLE_CLEAN_PATTERNS = [
+    re.compile(r"\s*[Ss]\d{1,2}[Ee]\d{1,2}.*$"),
+    re.compile(r"\s*[Ss]taffel\s+\d{1,2}\s+[Ff]olge\s+\d{1,2}.*$"),
+    re.compile(r"\s*\d{1,2}x\d{1,2}.*$"),
+    re.compile(r"\s*[Ee]pisode\s+\d{1,2}.*$"),
+    re.compile(r"\s*[Ff]olge\s+\d{1,2}.*$"),
+    re.compile(r"\s*[Ss]taffel\s+\d{1,2}.*$"),
+]
+
 
 def _safe_name(title: str) -> str:
     """Dateiname ohne Pfad-Trenner und Steuerzeichen."""
@@ -50,44 +85,32 @@ def _safe_name(title: str) -> str:
     return name[:180]
 
 
-def _path_size(path: str) -> int:
-    """Größe einer Datei oder Summe eines Ordners (Playlist)."""
-    p = Path(path)
-    try:
-        if p.is_dir():
-            return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
-        if p.exists():
-            return p.stat().st_size
-    except Exception:  # noqa: BLE001
-        pass
-    return 0
-
-
-def _free_mb(path: Path) -> int | None:
-    """Freier Speicher (MB) des Dateisystems, auf dem `path` liegt."""
-    try:
-        import shutil
-        return int(shutil.disk_usage(str(path)).free / (1024 * 1024))
-    except Exception:  # noqa: BLE001
+def _extract_series_info(title: str) -> Optional[Tuple[str, int, int]]:
+    """
+    Extrahiert Serien-Info aus Titel.
+    
+    Returns:
+        (serientitel, staffel, episode) oder None wenn keine Serie erkannt
+    """
+    if not title:
         return None
-
-
-def _friendly_error(msg: str) -> str:
-    """Übersetzt häufige yt-dlp-Fehler in einen verständlichen Hinweis."""
-    low = msg.lower()
-    if "http 500" in low or "http 502" in low or "http 503" in low:
-        return ("Quelle antwortet mit HTTP 5xx. Bei YouTube hilft meist ein "
-                "aktuelleres yt-dlp oder ein späterer Versuch; ÖR-Mediathek-Links "
-                "funktionieren in der Regel. Rohmeldung: " + msg[:300])
-    if "sign in to confirm" in low or "not a bot" in low:
-        return ("YouTube verlangt eine Bestätigung (Bot-Schutz). Bitte später "
-                "erneut versuchen oder einen ÖR-Mediathek-Link nutzen. Rohmeldung: "
-                + msg[:300])
-    if "unsupported url" in low:
-        return ("URL wird nicht unterstützt. Bitte einen direkten Video-Link "
-                "(mp4/m3u8) oder eine Mediathek-/YouTube-Seite einfügen. Rohmeldung: "
-                + msg[:300])
-    return msg[:500]
+    
+    title_clean = title.strip()
+    
+    for pattern, extractor in _SERIES_PATTERNS:
+        match = pattern.search(title_clean)
+        if match:
+            season, episode = extractor(match)
+            # Serientitel = alles vor dem Pattern
+            series_title = _TITLE_CLEAN_PATTERNS[0].sub("", title_clean)
+            for p in _TITLE_CLEAN_PATTERNS[1:]:
+                series_title = p.sub("", series_title)
+            series_title = series_title.strip(" -:_.")
+            if not series_title:
+                series_title = "Unbekannte Serie"
+            return (_safe_name(series_title), season, episode)
+    
+    return None
 
 
 class DownloadWorker:
@@ -186,9 +209,191 @@ class DownloadWorker:
         for w in self.db.list_watches():
             if not w.get("active"):
                 continue
-            res = search_mod.search(w["query"],
-                                    limit=int(settings.get("search_limit", 100)),
-                                    age_days=int(settings.get("search_age_days", 200)))
+            try:
+                res = search_mod.search(w["query"],
+                                        limit=int(settings.get("search_limit", 100)),
+                                        age_days=int(settings.get("search_age_days", 200)))
+            except Exception as exc:  # noqa: BLE001
+                log.exception("Watchlist-Suche fehlgeschlagen: %s", exc)
+                self.db.touch_watch(w["id"], 0)
+                continue
+            if not res.get("ok"):
+                log.warning("Abo '%s': Suche fehlgeschlagen: %s", w["query"], res.get("error"))
+                self.db.touch_watch(w["id"], 0)
+                continue
+            seen = self.db.seen_urls(w["id"])
+            added = 0
+            for it in res["results"]:
+                url = it.get("url")
+                if not url or url in seen:
+                    continue
+                q = (it.get("qualities") or [{}])[0]
+                self.db.add_job(
+                    title=f"{it['title']} · {q.get('label', '')}".strip(" ·"),
+                    url=q.get("url") or url, source="watch",
+                    channel=it.get("channel"), duration=it.get("duration"))
+                self.db.mark_seen(w["id"], url)
+                seen.add(url)
+                added += 1
+            self.db.touch_watch(w["id"], added)
+            total += added
+            if added:
+                log.info("Abo '%s': %d neue Folge(n) eingereiht", w["query"], added)
+        return total
+
+    # ----------------------------------------------------------- Poster (TMDb/TVDb)
+
+    def _fetch_tmdb_poster(self, title: str, year: Optional[int], is_series: bool,
+                           series_title: Optional[str], season: Optional[int]) -> Optional[bytes]:
+        """Poster von TMDb laden. Returns Bilddaten (bytes) oder None."""
+        api_key = self._settings.get("tmdb_api_key", "")
+        if not api_key:
+            return None
+        
+        try:
+            if is_series and series_title:
+                # TV Series suchen
+                search_url = f"{_TMDB_BASE}/search/tv?api_key={self._settings.get('tmdb_api_key')}&query={urllib.parse.quote(series_title)}&language=de-DE"
+            else:
+                # Film suchen
+                search_url = f"{_TMDB_BASE}/search/movie?api_key={self._settings.get('tmdb_api_key')}&query={urllib.parse.quote(title)}&language=de-DE"
+                if year:
+                    search_url += f"&year={year}"
+            
+            req = urllib.request.Request(search_url, headers={"Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            
+            results = data.get("results", [])
+            if not results:
+                return None
+            
+            # Bestes Ergebnis nehmen (erstes)
+            item = results[0]
+            poster_path = item.get("poster_path")
+            if not poster_path:
+                return None
+            
+            # Poster herunterladen
+            img_url = f"{_TMDB_IMAGE_BASE}{poster_path}"
+            req = urllib.request.Request(img_url, headers={"User-Agent": "MediathekLoader/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                img_data = resp.read()
+            
+            return img_data
+        except Exception as e:  # noqa: BLE001
+            log.debug("TMDb Poster-Fehler: %s", e)
+            return None
+
+    def _fetch_tvdb_poster(self, title: str, year: Optional[int], is_series: bool,
+                           series_title: Optional[str], season: Optional[int]) -> Optional[bytes]:
+        """Poster von TVDb laden (v4 API). Returns Bilddaten (bytes) oder None."""
+        api_key = self._settings.get("tvdb_api_key", "")
+        pin = self._settings.get("tvdb_pin", "")
+        if not api_key:
+            return None
+        
+        try:
+            # Token holen
+            auth_url = f"{_TVDB_BASE}/login"
+            auth_data = json.dumps({"apikey": self._settings.get("tvdb_api_key")}).encode("utf-8")
+            pin = self._settings.get("tvdb_pin", "")
+            if pin:
+                auth_data = json.dumps({"apikey": self._settings.get("tvdb_api_key"), "pin": pin}).encode("utf-8")
+            
+            req = urllib.request.Request(auth_url, data=auth_data,
+                                       headers={"Content-Type": "application/json", "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                auth_data = json.loads(resp.read().decode("utf-8"))
+            
+            token = auth_data.get("data", {}).get("token")
+            if not token:
+                return None
+            
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+            
+            if is_series and series_title:
+                # Serie suchen
+                search_url = f"{_TVDB_BASE}/search?query={urllib.parse.quote(series_title)}&type=series"
+            else:
+                # Film suchen (TVDb ist primär für Serien)
+                return None
+            
+            req = urllib.request.Request(search_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            
+            results = data.get("data", [])
+            if not results:
+                return None
+            
+            # Erste Serie nehmen
+            series = results[0]
+            series_id = series.get("tvdb_id")
+            if not series_id:
+                return None
+            
+            # Poster holen
+            artwork_url = f"{_TVDB_BASE}/series/{series_id}/artworks?type=poster"
+            req = urllib.request.Request(artwork_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            
+            artworks = data.get("data", [])
+            if not artworks:
+                return None
+            
+            # Bestes Poster (erstes)
+            poster_url = artworks[0].get("image")
+            if not poster_url:
+                return None
+            
+            # Poster herunterladen
+            req = urllib.request.Request(poster_url, headers={"User-Agent": "MediathekLoader/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                img_data = resp.read()
+            
+            return img_data
+        except Exception as e:  # noqa: BLE001
+            log.debug("TVDb Poster-Fehler: %s", e)
+            return None
+
+    def _fetch_poster(self, title: str, year: Optional[int], is_series: bool,
+                      series_title: Optional[str], season: Optional[int]) -> Optional[bytes]:
+        """Poster basierend auf Config laden (TMDb > TVDb > MVW)."""
+        provider = self._settings.get("poster_provider", "auto")
+        
+        # TMDb versuchen
+        if provider in ("auto", "tmdb"):
+            img = self._fetch_tmdb_poster(title, year, is_series, series_title, season)
+            if img:
+                return img
+        
+        # TVDb versuchen
+        if provider in ("auto", "tvdb"):
+            img = self._fetch_tvdb_poster(title, year, is_series, series_title, season)
+            if img:
+                return img
+        
+        return None
+
+    def run_watches(self) -> int:
+        """Alle aktiven Abos prüfen, neue (ungesehene) Treffer einreihen."""
+        from . import search as search_mod
+
+        total = 0
+        settings = self._settings
+        for w in self.db.list_watches():
+            if not w.get("active"):
+                continue
+            try:
+                res = search_mod.search(w["query"],
+                                        limit=int(settings.get("search_limit", 100)),
+                                        age_days=int(settings.get("search_age_days", 200)))
+            except Exception as exc:  # noqa: BLE001
+                log.exception("Watchlist-Suche fehlgeschlagen: %s", exc)
+                self.db.touch_watch(w["id"], 0)
+                continue
             if not res.get("ok"):
                 log.warning("Abo '%s': Suche fehlgeschlagen: %s", w["query"], res.get("error"))
                 self.db.touch_watch(w["id"], 0)
@@ -386,24 +591,45 @@ class DownloadWorker:
                   download_dir: Path) -> tuple[str, str | None, int | None, str | None]:
         """Datei aus dem staging in die Bibliothek räumen.
 
-        Liest die von yt-dlp geschriebene `.info.json` (Titel, Jahr), legt bei
-        library_mode='jellyfin' einen Ordner `<Titel> (<Jahr>)` an, verschiebt
-        die MP4 dorthin, benennt das Thumbnail zu `poster.jpg` um und schreibt
-        eine kleine `.nfo`. Rückgabe: (final_path, poster_path, year, library_path).
+        Liest die von yt-dlp geschriebene `.info.json` (Titel, Jahr), prüft auf
+        Serien-Pattern (SxxExx, Staffel X Folge Y), legt bei library_mode='jellyfin'
+        einen Ordner `<Serientitel>/Staffel XX/` an, benennt Datei nach `SxxExx - Titel`
+        und schreibt Poster + NFO. Rückgabe: (final_path, poster_path, year, library_path).
         """
         src = Path(raw_path)
         info = self._read_info(src)
         title = (info.get("title") or job.get("title") or src.stem).strip()
         year = self._extract_year(info, job)
+        
+        # Serien-Erkennung
+        series_info = _extract_series_info(title)
+        if series_info:
+            series_title, season, episode = series_info
+            is_series = True
+        else:
+            series_title = None
+            season = episode = None
+            is_series = False
+        
         title = _safe_name(title)
-
+        
         jellyfin = settings.get("library_mode") == "jellyfin"
         if jellyfin:
-            folder_name = f"{title} ({year})" if year else title
-            lib_dir = download_dir / folder_name
-            lib_dir.mkdir(parents=True, exist_ok=True)
-            final = lib_dir / f"{folder_name}{src.suffix or '.mp4'}"
-            library_path = str(lib_dir)
+            if is_series and series_title:
+                # Serie: <Serientitel>/Staffel XX/
+                season_dir = download_dir / series_title / f"Staffel {season:02d}"
+                season_dir.mkdir(parents=True, exist_ok=True)
+                # Dateiname: SxxExx - Episodentitel
+                ep_title = _safe_name(title)
+                final = season_dir / f"S{season:02d}E{episode:02d} - {ep_title}{src.suffix or '.mp4'}"
+                library_path = str(season_dir)
+            else:
+                # Film: <Titel> (<Jahr>)/
+                folder_name = f"{title} ({year})" if year else title
+                lib_dir = download_dir / folder_name
+                lib_dir.mkdir(parents=True, exist_ok=True)
+                final = lib_dir / f"{folder_name}{src.suffix or '.mp4'}"
+                library_path = str(lib_dir)
         else:
             final = download_dir / src.name
             library_path = None
@@ -415,11 +641,26 @@ class DownloadWorker:
         # Thumbnail → poster.jpg neben der Datei
         poster_path = None
         if settings.get("write_thumbnails"):
-            poster_path = self._place_poster(final)
+            # Erst TMDb/TVDb Poster versuchen
+            img_data = self._fetch_poster(title, year, is_series, series_title, season)
+            if img_data:
+                poster = final.with_name("poster.jpg")
+                try:
+                    poster.write_bytes(img_data)
+                    poster_path = str(poster)
+                except Exception:  # noqa: BLE001
+                    pass
+            # Fallback: MVW Thumbnail aus staging
+            if not poster_path:
+                poster_path = self._place_poster(final)
 
-        # .nfo schreiben (Titel/Jahr) – Jellyfin liest das ohne TMDb
+        # .nfo schreiben (Titel/Jahr/Staffel/Episode) – Jellyfin liest das ohne TMDb
         if jellyfin:
-            self._write_nfo(final, title, year, info)
+            self._write_nfo(final, title, year, info, is_series, series_title, season, episode)
+
+        # info-json aufräumen (bleibt nur im staging, stört Jellyfin nicht)
+        self._cleanup_sidecars(src, final)
+        return str(final), poster_path, year, library_path
 
         # info-json aufräumen (bleibt nur im staging, stört Jellyfin nicht)
         self._cleanup_sidecars(src, final)
@@ -469,23 +710,43 @@ class DownloadWorker:
                     return None
         return None
 
-    @staticmethod
-    def _write_nfo(final: Path, title: str, year: int | None, info: dict[str, Any]) -> None:
+    def _write_nfo(self, final: Path, title: str, year: int | None, info: dict[str, Any],
+                   is_series: bool = False, series_title: Optional[str] = None,
+                   season: Optional[int] = None, episode: Optional[int] = None) -> None:
         import html
 
         nfo = final.with_suffix(".nfo")
         y = f"<year>{year}</year>" if year else ""
         plot = info.get("description") or ""
         plot = html.escape(str(plot))[:2000]
-        nfo.write_text(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-            "<movie>\n"
-            f"  <title>{html.escape(title)}</title>\n"
-            f"  {y}\n"
-            f"  <plot>{plot}</plot>\n"
-            "</movie>\n",
-            encoding="utf-8",
-        )
+        
+        if is_series:
+            # TV Show NFO
+            se = f"<season>{season}</season>\n  <episode>{episode}</episode>" if season and episode else ""
+            show_title = html.escape(series_title)
+            ep_title = html.escape(title)
+            nfo.write_text(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                "<episodedetails>\n"
+                f"  <title>{ep_title}</title>\n"
+                f"  <showtitle>{html.escape(series_title)}</showtitle>\n"
+                f"  {se}\n"
+                f"  {y}\n"
+                f"  <plot>{plot}</plot>\n"
+                "</episodedetails>\n",
+                encoding="utf-8",
+            )
+        else:
+            # Movie NFO
+            nfo.write_text(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                "<movie>\n"
+                f"  <title>{html.escape(title)}</title>\n"
+                f"  {y}\n"
+                f"  <plot>{plot}</plot>\n"
+                "</movie>\n",
+                encoding="utf-8",
+            )
 
     @staticmethod
     def _cleanup_sidecars(src: Path, final: Path) -> None:

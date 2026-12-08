@@ -29,6 +29,8 @@ DEFAULTS: dict[str, Any] = {
     "library_mode": "jellyfin",   # 'jellyfin' = <Titel> (<Jahr>)/… + poster.jpg + nfo
     "write_thumbnails": 1,        # Vorschaubild laden + poster.jpg ablegen
     "embed_metadata": 1,          # Titel/Poster in die MP4 einbetten
+    "series_detection": 1,        # Serien automatisch erkennen (Staffel/Staffel)
+    "series_format": "jellyfin",  # 'jellyfin' = Staffel XX/ SxxExx, 'flat' = alles flach
     # Worker
     "max_parallel": 2,            # gleichzeitige yt-dlp-Prozesse
     "min_free_mb": 1024,          # Platten-Wächter: Download stoppen unter X MB frei
@@ -39,6 +41,11 @@ DEFAULTS: dict[str, Any] = {
     # Suche
     "search_limit": 100,         # Treffer-Menge pro Suche (API-Limit)
     "search_age_days": 200,      # wie weit zurück gesucht wird
+    # Poster / Metadaten
+    "poster_provider": "auto",    # 'auto' = TMDb > TVDb > MVW, 'tmdb', 'tvdb', 'mvweb'
+    "tmdb_api_key": "",           # TMDb API Key (optional)
+    "tvdb_api_key": "",           # TVDb API Key (optional)
+    "tvdb_pin": "",               # TVDb PIN (optional, für v4 API)
 }
 
 # Werte, die niemand zurückgeschrieben bekommt (hier aktuell keine).
@@ -46,7 +53,7 @@ SECRET_KEYS: frozenset[str] = frozenset()
 
 INT_KEYS = frozenset({"max_parallel", "retries", "search_limit", "search_age_days",
                       "min_free_mb", "watch_interval_min"})
-BOOL_KEYS = frozenset({"write_thumbnails", "embed_metadata", "paused"})
+BOOL_KEYS = frozenset({"write_thumbnails", "embed_metadata", "paused", "series_detection"})
 
 FIELD_META: dict[str, dict[str, str]] = {
     "download_dir": {
@@ -99,9 +106,39 @@ FIELD_META: dict[str, dict[str, str]] = {
         "hint": "Wie weit zurück die Mediathek durchsucht wird.",
         "group": "Suche",
     },
+    "series_detection": {
+        "label": "Serien-Erkennung",
+        "hint": "1 = Serien automatisch erkennen (Staffel/Episode aus Titel), 0 = alles als Film behandeln.",
+        "group": "Serien",
+    },
+    "series_format": {
+        "label": "Serien-Format",
+        "hint": "'jellyfin' = Staffel XX/ SxxExx, 'flat' = alle Dateien flach in einen Ordner.",
+        "group": "Serien",
+    },
+    "poster_provider": {
+        "label": "Poster-Quelle",
+        "hint": "'auto' = TMDb > TVDb > MVW, 'tmdb', 'tvdb', 'mvweb' = nur diese Quelle.",
+        "group": "Poster",
+    },
+    "tmdb_api_key": {
+        "label": "TMDb API Key",
+        "hint": "API Key von themoviedb.org (optional, für bessere Poster/Metadaten).",
+        "group": "Poster",
+    },
+    "tvdb_api_key": {
+        "label": "TVDb API Key",
+        "hint": "API Key von thetvdb.com (optional, für Serien-Poster).",
+        "group": "Poster",
+    },
+    "tvdb_pin": {
+        "label": "TVDb PIN",
+        "hint": "PIN für TVDb v4 API (optional, falls v4 genutzt wird).",
+        "group": "Poster",
+    },
 }
 
-GROUP_ORDER = ["Ablage", "Worker", "Suche"]
+GROUP_ORDER = ["Ablage", "Worker", "Suche", "Serien", "Poster"]
 
 _TRUE = ("1", "true", "ja", "yes", "on")
 _FALSE = ("0", "false", "nein", "no", "off")
@@ -136,11 +173,20 @@ ENV_MAP = {
     "MEDIATHEKLOADER_LIBRARY_MODE": "library_mode",
     "MEDIATHEKLOADER_WRITE_THUMBNAILS": "write_thumbnails",
     "MEDIATHEKLOADER_EMBED_METADATA": "embed_metadata",
+    "MEDIATHEKLOADER_SERIES_DETECTION": "series_detection",
+    "MEDIATHEKLOADER_SERIES_FORMAT": "series_format",
+    "MEDIATHEKLOADER_POSTER_PROVIDER": "poster_provider",
+    "MEDIATHEKLOADER_TMDB_API_KEY": "tmdb_api_key",
+    "MEDIATHEKLOADER_TVDB_API_KEY": "tvdb_api_key",
+    "MEDIATHEKLOADER_TVDB_PIN": "tvdb_pin",
     "MEDIATHEKLOADER_MAX_PARALLEL": "max_parallel",
     "MEDIATHEKLOADER_FORMAT": "format",
     "MEDIATHEKLOADER_RETRIES": "retries",
     "MEDIATHEKLOADER_SEARCH_LIMIT": "search_limit",
     "MEDIATHEKLOADER_SEARCH_AGE": "search_age_days",
+    "MEDIATHEKLOADER_MIN_FREE_MB": "min_free_mb",
+    "MEDIATHEKLOADER_WATCH_INTERVAL_MIN": "watch_interval_min",
+    "MEDIATHEKLOADER_PAUSED": "paused",
 }
 
 
