@@ -31,6 +31,7 @@ DEFAULTS: dict[str, Any] = {
     "embed_metadata": 1,          # Titel/Poster in die MP4 einbetten
     "series_detection": 1,        # Serien automatisch erkennen (Staffel/Staffel)
     "series_format": "jellyfin",  # 'jellyfin' = Staffel XX/ SxxExx, 'flat' = alles flach
+    "jellyfin_mount_path": "/media/mediathek",  # Pfad im Jellyfin-Container für Bind-Mount
     # Worker
     "max_parallel": 2,            # gleichzeitige yt-dlp-Prozesse
     "min_free_mb": 1024,          # Platten-Wächter: Download stoppen unter X MB frei
@@ -64,6 +65,11 @@ FIELD_META: dict[str, dict[str, str]] = {
     "library_mode": {
         "label": "Bibliotheks-Layout",
         "hint": "'jellyfin' = pro Film ein Ordner <Titel> (<Jahr>) mit poster.jpg + nfo. 'flach' = alles in einen Ordner.",
+        "group": "Ablage",
+    },
+    "jellyfin_mount_path": {
+        "label": "Jellyfin Mount-Pfad",
+        "hint": "Pfad IM Jellyfin-Container für den Bind-Mount (z. B. /media/mediathek). In Jellyfin als Medienordner eintragen.",
         "group": "Ablage",
     },
     "write_thumbnails": {
@@ -179,6 +185,7 @@ ENV_MAP = {
     "MEDIATHEKLOADER_TMDB_API_KEY": "tmdb_api_key",
     "MEDIATHEKLOADER_TVDB_API_KEY": "tvdb_api_key",
     "MEDIATHEKLOADER_TVDB_PIN": "tvdb_pin",
+    "MEDIATHEKLOADER_JELLYFIN_MOUNT_PATH": "jellyfin_mount_path",
     "MEDIATHEKLOADER_MAX_PARALLEL": "max_parallel",
     "MEDIATHEKLOADER_FORMAT": "format",
     "MEDIATHEKLOADER_RETRIES": "retries",

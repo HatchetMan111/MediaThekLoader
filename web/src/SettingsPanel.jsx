@@ -56,30 +56,34 @@ export function SettingsPanel() {
       <h2>Einstellungen</h2>
       {msg && <div className={`notice ${msg.kind}`}>{msg.text}</div>}
 
-      {jellyfin && (
-        <div className="jellyfin">
-          <h3>Jellyfin einbinden</h3>
-          <p className="muted small">{jellyfin.hint}</p>
-          <div className="pathbox">
-            <span className="label">Medienordner im LXC</span>
-            <code>{jellyfin.download_dir}</code>
-          </div>
-          <p className="small">
-            Layout: <b>{jellyfin.library_mode === "jellyfin"
-              ? "Film-Ordner mit poster.jpg + nfo"
-              : "flach"}</b>. In Jellyfin diesen Ordner als
-            Medienbibliothek vom Typ „Filme“ hinzufügen.
-          </p>
-          <details className="small">
-            <summary>Bind-Mount in Jellyfin-Container (Beispiel)</summary>
-            <pre>pct set &lt;jellyfin-id&gt; -mp0 /opt/mediathekloader/data/downloads,mp=/media/mediathek</pre>
-            <p className="muted">
-              In Jellyfin dann <code>/media/mediathek</code> als Ordner wählen.
-              Bei einer Jellyfin-VM stattdessen NFS/SMB des LXC-Ordners nutzen.
-            </p>
-          </details>
-        </div>
-      )}
+          {jellyfin && (
+            <div className="jellyfin">
+              <h3>Jellyfin einbinden</h3>
+              <p className="muted small">{jellyfin.hint}</p>
+              <div className="pathbox">
+                <span className="label">Medienordner im LXC</span>
+                <code>{jellyfin.download_dir}</code>
+              </div>
+              <div className="pathbox">
+                <span className="label">Mount-Pfad im Jellyfin-Container</span>
+                <code>{jellyfin.mount_path || "/media/mediathek"}</code>
+              </div>
+              <p className="small">
+                Layout: <b>{jellyfin.library_mode === "jellyfin"
+                  ? "Film-Ordner mit poster.jpg + nfo"
+                  : "flach"}</b>. In Jellyfin diesen Ordner als
+                Medienbibliothek vom Typ „Filme" hinzufügen.
+              </p>
+              <details className="small">
+                <summary>Bind-Mount in Jellyfin-Container (Beispiel)</summary>
+                <pre>pct set &lt;jellyfin-id&gt; -mp0 {jellyfin.download_dir},mp={jellyfin.mount_path || "/media/mediathek"}</pre>
+                <p className="muted">
+                  In Jellyfin dann <code>{jellyfin.mount_path || "/media/mediathek"}</code> als Ordner wählen.
+                  Bei einer Jellyfin-VM stattdessen NFS/SMB des LXC-Ordners nutzen.
+                </p>
+              </details>
+            </div>
+          )}
 
       {groups.map((g) => (
         <fieldset key={g.name}>
@@ -123,6 +127,8 @@ const META = {
     hint: "Absoluter Pfad im Container. Dateien sind über die UI erneut herunterladbar." },
   library_mode: { label: "Bibliotheks-Layout", group: "Ablage",
     hint: "'jellyfin' = pro Film ein Ordner <Titel> (<Jahr>) mit poster.jpg + nfo. 'flach' = ein Ordner." },
+  jellyfin_mount_path: { label: "Jellyfin Mount-Pfad", group: "Ablage",
+    hint: "Pfad IM Jellyfin-Container für den Bind-Mount (z. B. /media/mediathek). In Jellyfin als Medienordner eintragen." },
   write_thumbnails: { label: "Vorschaubild laden", group: "Ablage", bool: true,
     hint: "poster.jpg neben der Datei ablegen (Jellyfin zeigt sie als Cover)." },
   embed_metadata: { label: "Metadaten einbetten", group: "Ablage", bool: true,

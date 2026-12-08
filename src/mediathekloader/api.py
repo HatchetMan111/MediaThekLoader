@@ -146,9 +146,10 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
             "jellyfin": {
                 "download_dir": cfg["download_dir"],
                 "library_mode": cfg["library_mode"],
+                "mount_path": cfg.get("jellyfin_mount_path", "/media/mediathek"),
                 "hint": ("Pfad im LXC. In Jellyfin als Medienordner einbinden – "
                          "den Container-Ordner per pct-Bind-Mount oder NFS "
-                         "durchreichen."),
+                         "durchreichen. Im Jellyfin-Container ist der Pfad: " + cfg.get("jellyfin_mount_path", "/media/mediathek")),
             },
         }
 
@@ -163,9 +164,10 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
             "jellyfin": {
                 "download_dir": cfg["download_dir"],
                 "library_mode": cfg["library_mode"],
+                "mount_path": cfg.get("jellyfin_mount_path", "/media/mediathek"),
                 "hint": ("Pfad im LXC. In Jellyfin als Medienordner einbinden – "
                          "den Container-Ordner per pct-Bind-Mount oder NFS "
-                         "durchreichen."),
+                         "durchreichen. Im Jellyfin-Container ist der Pfad: " + cfg.get("jellyfin_mount_path", "/media/mediathek")),
             },
         }
 
