@@ -28,6 +28,15 @@
 
 set -Eeuo pipefail
 
+# ⚠️ PRÜFUNG: Muss AUF DEM PROXMOX-HOST laufen, nicht im Container!
+if [ -f /run/systemd/container ] || [ -f /.dockerenv ] || grep -q "container=lxc" /proc/1/environ 2>/dev/null; then
+    echo "✗ FEHLER: Dieser Installer muss AUF DEM PROXMOX-HOST laufen, NICHT im Container!" >&2
+    echo "  Du bist gerade in einem Container (LXC/Docker)." >&2
+    echo "  Führe den Installer auf dem Proxmox-Host aus:" >&2
+    echo "    bash -c \"\$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/MediathekLoader/main/install/mediathekloader.sh)\"" >&2
+    exit 1
+fi
+
 # ── Defaults ────────────────────────────────────────────────────────────────
 APP_NAME="mediathekloader"
 CT_HOSTNAME="mediathekloader"
@@ -154,8 +163,13 @@ require_host_prereqs() {
   for tool in pct pveam pvesm pvesh; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
   done
-  (( ${#missing[@]} == 0 )) || die "Fehlende Werkzeuge auf dem Proxmox-Host: ${missing[*]}"
-  [ "$EUID" -eq 0 ] || die "Bitte als root ausführen."
+  if (( ${#missing[@]} > 0 )); then
+    msg_error "Fehlende Proxmox-Werkzeuge: ${missing[*]}"
+    msg_error "Dieser Installer muss AUF DEM PROXMOX-HOST als root ausgeführt werden."
+    msg_error "Nicht im Container, nicht per SSH im Container!"
+    die "Installiere auf dem Proxmox-Host: bash -c \"\$(wget -qLO - ${RAW_URL})\""
+  fi
+  [ "$EUID" -eq 0 ] || die "Bitte als root auf dem Proxmox-Host ausführen."
 }
 
 find_ct_by_hostname() {
