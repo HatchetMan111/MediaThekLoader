@@ -21,6 +21,20 @@ eigenen PC laden.
 <p align="center"><b>▶ <a href="docs/media/promo.mp4">Kurz-Demo ansehen</a></b> (50 s, MP4) ·
 Screenshot-Animation: <a href="docs/media/promo.gif">promo.gif</a></p>
 
+## 🍿 Top Aktuell
+
+Kuratierte Filme aus ARD, ZDF, ARTE & Co. (Quelle: [mediathekkino.de](https://mediathekkino.de)) –
+im Tab **„Top Aktuell“** siehst du auf einen Blick, welche Filme gerade verfügbar sind,
+inkl. Plakat, IMDb-/TMDB-Bewertung, Sender und Ablauf-Warnung (⏰):
+
+<p align="center">
+  <img src="assets/top-aktuell.jpg" alt="MediathekLoader – Tab «Top Aktuell» mit kuratierten Filmen, Plakaten, Bewertungen (IMDb/TMDB), Sender-Badges und Ablauf-Hinweisen" width="860">
+</p>
+
+Mit Filtern (Genre, Sender, Mindestbewertung, FSK, „nur bald ablaufend“) und Sortierung
+(Neueste / Beste Bewertung / Bald ablaufend). Poster anklicken öffnet die Detailseite mit
+allen Angeboten und Sprachspuren (Deutsch/OV) zum direkten Download.
+
 ---
 
 ## 🚀 Installation (Einzeiler, auf dem Proxmox-Host als root)
@@ -37,7 +51,7 @@ bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/Mediathek
 | Hostname | `mediathekloader` |
 | Template | Debian 13, Architektur-gefiltert, bei Bedarf `pveam download` |
 | Storage | bevorzugt **Thin-Pool** (`local-lvm`), nie die Host-Root-Platte |
-| Ressourcen | 2 vCPU · 2048 MB RAM · 512 MB Swap · 8 GB Disk |
+| Ressourcen | 2 vCPU · 2048 MB RAM · 512 MB Swap · 16 GB Disk |
 | Features | `unprivileged=1`, `nesting=1,keyctl=1`, `onboot=1`, DHCP |
 | Dienste | `mediathekloader` (systemd, `Restart=always`, Autostart) |
 | Web-UI | `http://<CT-IP>:8780` |
@@ -62,14 +76,18 @@ Optionen hinter dem schließenden Anführungszeichen:
 
 ## 🖥️ Bedienung
 
-1. **Suchen** links: Suchbegriff eintippen → Trefferliste mit Kanal + Dauer.
-   Einzelne Treffer mit `＋` oder mehrere per Checkbox + „Auswahl laden".
-2. **URL einfügen** links: eine oder mehrere direkte Video-URLs (eine pro Zeile).
-   Das ist der verlässliche Weg, wenn der MVW-Suchcluster gerade wackelt.
-3. **Downloads** rechts: Status (Warteschlange → Lädt → Fertig/Fehler),
-   Fortschritt, Tempo, ETA. Fertige Dateien über **Herunterladen** auf den PC.
-4. **Einstellungen**: Zielordner, Bibliotheks-Layout, Vorschaubild/Metadaten,
-   parallele Downloads, Qualität, Wiederholungen.
+- **Downloads**: links suchen (Treffer mit Qualitäts-Chips ★ = höchste) oder URLs einfügen
+  (auch YouTube-Playlists); rechts die Warteschlange mit Fortschritt, Pause/Resume,
+  Priorität (↑) und „Herunterladen“ pro fertiger Datei.
+- **Top Aktuell**: kuratierte Filme von mediathekkino.de mit Plakaten, Bewertungen
+  und Ablauf-Badges — filtern nach Genre/Sender/Bewertung/FSK, Poster anklicken
+  öffnet die Detailseite mit allen Angeboten zum Download.
+- **Vorschauliste**: Poster-Galerie aller fertigen Downloads.
+- **Dateien**: Datei-Manager (Download-Box) — Ordner browsen, einzeln laden,
+  als ZIP exportieren oder löschen.
+- **Abos**: Serien-Watchlist — Suchbegriffe, die automatisch neue Folgen laden.
+- **Einstellungen**: Zielordner & Jellyfin-Mount, Serien-Erkennung, Poster-Quelle
+  (TMDb/TVDb/MVW), Platten-Wächter, parallele Downloads, Qualität, Wiederholungen.
 
 ---
 
@@ -91,15 +109,17 @@ So erkennt Jellyfin **richtige Titel und Poster ganz ohne Scraper-Key**.
 **Pfad im LXC:** `/opt/mediathekloader/data/downloads`
 (Den genauen Wert zeigt die UI unter Einstellungen → Jellyfin.)
 
-**Einbinden in einen Jellyfin-Container** (gleicher Proxmox-Host):
+**Einbinden in einen Jellyfin-Container** (gleicher Proxmox-Host) – den Zielpfad
+im Jellyfin-Container kannst du unter **Einstellungen → Jellyfin Mount-Pfad**
+frei wählen (der UI zeigt den fertigen `pct`-Befehl an):
 
 ```bash
 pct set <jellyfin-id> -mp0 /opt/mediathekloader/data/downloads,mp=/media/mediathek
 ```
 
-In Jellyfin dann `/media/mediathek` als Medienbibliothek vom Typ „Filme"
-hinzufügen. Läuft Jellyfin in einer **VM**, stattdessen den Ordner per NFS/SMB
-freigeben und dort mounten.
+In Jellyfin dann genau diesen Mount-Pfad (Standard `/media/mediathek`) als
+Medienbibliothek vom Typ „Filme“ hinzufügen. Läuft Jellyfin in einer **VM**,
+stattdessen den Ordner per NFS/SMB freigeben und dort mounten.
 
 > Das Layout lässt sich in den Einstellungen auf „flach" umstellen, wenn du
 > lieber einen einzigen Ordner hast (dann ohne poster/nfo pro Film).
@@ -115,6 +135,10 @@ freigeben und dort mounten.
 | GET  | `/api/config` | wirksame Konfiguration |
 | POST | `/api/config` | Konfiguration speichern |
 | POST | `/api/search` | `{query}` → Treffer |
+| GET  | `/api/top?sort=new\|rating\|expiring` | kuratierte Filme (mediathekkino.de) |
+| GET  | `/api/watch` / `POST /api/watch/run` | Serien-Abos (Watchlist) |
+| GET  | `/api/disk` | freier Speicher + Platten-Wächter-Schwelle |
+| GET  | `/api/files` / `/api/files/download` | Datei-Manager (Listen/Download/ZIP) |
 | POST | `/api/jobs` | `{url,title}` oder `{urls:[...]}` → Warteschlange |
 | GET  | `/api/jobs` | Job-Liste (`?status=`) |
 | GET  | `/api/file/<id>` | fertige Datei herunterladen |
