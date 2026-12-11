@@ -39,7 +39,12 @@ const STATUS_LABEL = {
 
 // ── App ────────────────────────────────────────────────────────────────────
 export default function App() {
-  const [tab, setTab] = useState("downloads"); // downloads | files | settings
+  // Deep-Link: ?tab=top|gallery|files|watch|settings startet direkt auf dem Tab
+  const initialTab = (() => {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    return ["downloads", "top", "gallery", "files", "watch", "settings"].includes(t) ? t : "downloads";
+  })();
+  const [tab, setTab] = useState(initialTab); // downloads | top | gallery | files | watch | settings
   const [jobs, setJobs] = useState([]);
   const [stats, setStats] = useState(null);
   const [disk, setDisk] = useState(null);
