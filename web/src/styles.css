@@ -25,12 +25,14 @@ body {
   color: var(--text);
   font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 14px;
+  overflow: hidden; /* Seiten-Scroll aus: interne Container scrollen, Kopfzeile bleibt fix */
 }
 
 .app {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh; /* Handy-Browser: ignoriert Adressleiste */
 }
 
 /* ── Topbar ─────────────────────────────────────────────── */
@@ -70,6 +72,7 @@ body {
 /* ── Spalten ────────────────────────────────────────────── */
 .columns {
   flex: 1;
+  min-height: 0; /* wichtig: Flex-Kind muss schrumpfen/scrollen dürfen, sonst wächst die Seite & Kopfzeile scrollt weg */
   display: grid;
   grid-template-columns: 380px 1fr;
   gap: 16px;
@@ -312,5 +315,40 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
   .columns { grid-template-columns: 1fr; overflow-y: auto; }
   .col { overflow: visible; }
   .col.right { overflow: visible; }
-  .statline { display: none; }
+}
+
+/* ── Mobil (≤860px, wie Spalten-Layout): Kopfzeile umbrechen statt abschneiden ── */
+@media (max-width: 860px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding: 10px 12px;
+  }
+  .brand { gap: 8px; }
+  .brand .logo { width: 30px; height: 30px; border-radius: 8px; font-size: 13px; }
+  .brand h1 { font-size: 14px; }
+  .brand .sub { display: none; } /* Untertitel auf schmalen Screens ausblenden */
+
+  /* Status + Pause immer sichtbar (Zeile 1 rechts), kompakt & scrollbar */
+  .statline {
+    margin-left: auto;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 55vw;
+    scrollbar-width: none;
+  }
+  .statline::-webkit-scrollbar { display: none; }
+  .statline .pill, .statline .btn { flex-shrink: 0; white-space: nowrap; }
+
+  /* Tabs: volle Breite, horizontal scrollbar statt Umbruch/Abschnitt */
+  .tabs {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { flex-shrink: 0; white-space: nowrap; padding: 6px 11px; font-size: 13px; }
 }
