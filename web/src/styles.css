@@ -213,7 +213,7 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 .filelist .factions { display: flex; gap: 6px; flex-shrink: 0; }
 
 /* ── Galerie (Vorschauliste) ────────────────────────────── */
-.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; overflow-y: auto; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); grid-auto-rows: max-content; gap: 12px; overflow-y: auto; align-content: start; }
 .gallery .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
 .gallery .card img { width: 100%; height: auto; display: block; background: var(--bg); }
 .gallery .card .noimg { width: 100%; aspect-ratio: 16 / 9; display: grid; place-items: center; background: var(--bg); font-size: 32px; opacity: 0.5; }
@@ -225,12 +225,12 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 /* ── Top Aktuell (mediathekkino.de) ─────────────────────── */
 /* Feste Spaltenbreite: Plakate bleiben immer gleich groß & lesbar,
    kein Dehnen auf Ultrawide-Screens. */
-.topgrid { display: grid; grid-template-columns: repeat(auto-fill, 180px); justify-content: start; gap: 14px; overflow-y: auto; align-content: start; }
+.topgrid { display: grid; grid-template-columns: repeat(auto-fill, 180px); grid-auto-rows: max-content; justify-content: start; gap: 14px; overflow-y: auto; align-content: start; }
 .topcard { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: block; }
-/* Poster: Wrapper mit festem 2:3, Bild absolut darin → unverzerrt, unbeschnitten */
-.topcard .posterWrap { position: relative; aspect-ratio: 2 / 3; overflow: hidden; background: var(--bg); }
-.topcard .posterWrap img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
-.topcard .noimg { position: absolute; inset: 0; display: grid; place-items: center; font-size: 40px; opacity: 0.5; }
+/* Poster: natürliches Seitenverhältnis (ganzes Plakat sichtbar, Karte waechst nach unten).
+   aspect-ratio nur als Lade-Platzhalter gegen Layout-Spruenge; contain = nie verzerrt. */
+.topcard img { width: 100%; height: auto; aspect-ratio: 500 / 750; object-fit: contain; display: block; background: var(--bg); }
+.topcard .noimg { width: 100%; aspect-ratio: 500 / 750; display: grid; place-items: center; background: var(--bg); font-size: 40px; opacity: 0.5; }
 .topbody { padding: 10px; display: flex; flex-direction: column; gap: 5px; flex: 1; }
 .topbody .ttitle { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbody .tmeta { font-size: 11px; color: var(--muted); }
