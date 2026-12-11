@@ -6,6 +6,7 @@ import { SettingsPanel } from "./SettingsPanel.jsx";
 import { FileManager } from "./FileManager.jsx";
 import { Watchlist } from "./Watchlist.jsx";
 import { Gallery } from "./Gallery.jsx";
+import { TopList } from "./TopList.jsx";
 
 // ── kleine Helfer ──────────────────────────────────────────────────────────
 function fmtDuration(sec) {
@@ -106,6 +107,8 @@ export default function App() {
         <nav className="tabs">
           <button className={tab === "downloads" ? "tab active" : "tab"}
                   onClick={() => setTab("downloads")}>Downloads</button>
+          <button className={tab === "top" ? "tab active" : "tab"}
+                  onClick={() => setTab("top")}>Top Aktuell</button>
           <button className={tab === "gallery" ? "tab active" : "tab"}
                   onClick={() => setTab("gallery")}>Vorschauliste</button>
           <button className={tab === "files" ? "tab active" : "tab"}
@@ -155,6 +158,12 @@ export default function App() {
         <div className="columns">
           <section className="col right" style={{ gridColumn: "1 / -1" }}>
             <FileManager />
+          </section>
+        </div>
+      ) : tab === "top" ? (
+        <div className="columns">
+          <section className="col right" style={{ gridColumn: "1 / -1" }}>
+            <TopList onCreated={refresh} />
           </section>
         </div>
       ) : tab === "gallery" ? (

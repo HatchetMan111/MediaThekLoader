@@ -1,6 +1,6 @@
 [Unit]
-Description=Import mediathek.kino.de Feeds in MediathekLoader
-After=network-online.target
+Description=Import mediathekkino.de Top-Filme in MediathekLoader (ablaufende zuerst)
+After=network-online.target mediathekloader.service
 Wants=network-online.target
 
 [Service]
@@ -8,10 +8,9 @@ Type=oneshot
 User=mediathekloader
 WorkingDirectory=/opt/mediathekloader
 Environment=PATH=/opt/mediathekloader/venv/bin:/usr/local/bin:/usr/bin:/bin
-# Python-Script ausführen
+# Ablaufende Filme der nächsten 30 Tage direkt in die Queue + als Abo
 ExecStart=/opt/mediathekloader/venv/bin/python /opt/mediathekloader/scripts/import_kino_de.py \
-    --categories filme serien doku kinder \
-    --only-expiring \
+    --only-expiring --days 30 \
     --ml-url http://localhost:8780/api
 StandardOutput=journal
 StandardError=journal

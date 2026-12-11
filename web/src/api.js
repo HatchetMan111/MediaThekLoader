@@ -50,4 +50,7 @@ export const api = {
     req("/api/watch", { method: "POST", body: JSON.stringify({ query }) }),
   deleteWatch: (id) => req(`/api/watch/${id}`, { method: "DELETE" }),
   runWatch: () => req("/api/watch/run", { method: "POST" }),
+  // Top Aktuell (mediathekkino.de)
+  getTop: (sort = "new", limit = 120) =>
+    req(`/api/top?sort=${encodeURIComponent(sort)}&limit=${limit}`),
 };

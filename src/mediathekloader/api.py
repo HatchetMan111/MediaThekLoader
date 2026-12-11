@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config as config_mod
 from . import search as search_mod
+from . import top as top_mod
 from .db import Database
 from .downloader import get_worker
 
@@ -182,6 +183,20 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
             limit=int(settings["search_limit"]),
             age_days=int(settings["search_age_days"]),
         )
+        return result
+
+    # ----------------------------------------------------------- Top Aktuell
+
+    @app.get("/api/top")
+    def get_top(sort: str = "new", limit: int = Query(120, ge=1, le=500),
+                refresh: bool = False):
+        """Kuratierte Filme von mediathekkino.de (mit direkten Video-URLs)."""
+        try:
+            result = top_mod.get_top(sort=sort if sort in ("new", "rating", "expiring") else "new",
+                                     force=refresh)
+        except top_mod.TopError as exc:
+            raise HTTPException(502, f"Top-Liste nicht ladbar: {exc}") from exc
+        result["items"] = result["items"][:limit]
         return result
 
     # ----------------------------------------------------------- Jobs

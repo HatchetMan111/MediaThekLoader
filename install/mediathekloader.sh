@@ -82,7 +82,11 @@ msg_error(){ echo "${C_ERR}✗${C_RESET} $*" >&2; }
 die()      { msg_error "$*"; exit 1; }
 
 header() {
-  echo "${C_BOLD}${APP_NAME} – Proxmox-VE-Installer${C_RESET}"
+  local line="────────────────────────────────────────────────────────────"
+  echo "${C_BOLD}${C_INFO}╭${line:0:58}╮${C_RESET}"
+  echo "${C_BOLD}${C_INFO}│ 🎬  ${APP_NAME} – Proxmox VE Installer                  │${C_RESET}"
+  echo "${C_BOLD}${C_INFO}│     Lokaler Downloader für die öffentliche Mediathek   │${C_RESET}"
+  echo "${C_BOLD}${C_INFO}╰${line:0:58}╯${C_RESET}"
   echo
 }
 
@@ -367,14 +371,26 @@ do_install() {
 
   local ip
   ip="$(pct exec "$ctid" -- hostname -I 2>/dev/null | awk '{print $1}')"
+  local url="http://${ip:-<container-ip>}:$WEB_PORT"
   echo
-  msg_ok "Fertig."
+  local bar="──────────────────────────────────────────────────────────────"
+  echo "${C_OK}${C_BOLD}╭${bar:0:62}╮${C_RESET}"
+  echo "${C_OK}${C_BOLD}│ ✅  INSTALLATION ERFOLGREICH                            │${C_RESET}"
+  echo "${C_OK}├${bar:0:62}┤${C_RESET}"
+  printf "${C_OK}│${C_RESET}  ${C_BOLD}Web-UI:${C_RESET}    %-44s ${C_OK}│${C_RESET}\n" "$url"
+  printf "${C_OK}│${C_RESET}  ${C_BOLD}API:${C_RESET}       %-44s ${C_OK}│${C_RESET}\n" "${url}/api/health"
+  printf "${C_OK}│${C_RESET}  ${C_BOLD}Container:${C_RESET} %-44s ${C_OK}│${C_RESET}\n" "$ctid ($CT_HOSTNAME)"
+  printf "${C_OK}│${C_RESET}  ${C_BOLD}Projekt:${C_RESET}   %-44s ${C_OK}│${C_RESET}\n" "github.com/HatchetMan111/MediaThekLoader"
+  echo "${C_OK}├${bar:0:62}┤${C_RESET}"
+  printf "${C_OK}│${C_RESET}  ${C_BOLD}Logs:${C_RESET}      %-44s ${C_OK}│${C_RESET}\n" "pct exec $ctid -- journalctl -u mediathekloader -n 30"
+  echo "${C_OK}${C_BOLD}╰${bar:0:62}╯${C_RESET}"
   echo
-  echo "  Web-UI:    http://${ip:-<container-ip>}:$WEB_PORT"
-  echo "  API:       http://${ip:-<container-ip>}:$WEB_PORT/api/health"
-  echo "  Projekt:   $REPO_URL"
-  echo "  Container: $ctid  (Hostname: $CT_HOSTNAME)"
-  echo "  Logs:      pct exec $ctid -- journalctl -u mediathekloader -n 30"
+  echo "  ${C_BOLD}Tabs in der UI:${C_RESET}"
+  echo "    • Downloads    – Suche + URL-Queue"
+  echo "    • Top Aktuell  – kuratierte Filme (mediathekkino.de)"
+  echo "    • Vorschauliste– deine fertigen Downloads mit Postern"
+  echo "    • Dateien      – Download-Box (laden/löschen)"
+  echo "    • Abos         – Serien automatisch abonnieren"
   echo
   msg_warn "Die Web-UI hat KEINE Authentifizierung und bindet an 0.0.0.0."
   msg_warn "Nicht aus dem Internet erreichbar machen."

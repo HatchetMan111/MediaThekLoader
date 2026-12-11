@@ -222,6 +222,22 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 .gallery .cmeta { font-size: 11px; color: var(--muted); }
 .gallery .cactions { display: flex; gap: 4px; margin-top: 4px; }
 
+/* ── Top Aktuell (mediathekkino.de) ─────────────────────── */
+.topgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; overflow-y: auto; }
+.topcard { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+.topcard img { width: 100%; height: 140px; object-fit: cover; background: var(--bg); }
+.topcard .noimg { width: 100%; height: 140px; display: grid; place-items: center; background: var(--bg); font-size: 32px; opacity: 0.5; }
+.topbody { padding: 10px; display: flex; flex-direction: column; gap: 5px; flex: 1; }
+.topbody .ttitle { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbody .tmeta { font-size: 11px; color: var(--muted); }
+.topbody .toverview { font-size: 11px; color: var(--muted); line-height: 1.45; flex: 1; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.topbody .tactions { display: flex; gap: 6px; margin-top: 6px; }
+.tag.rate { color: var(--warn); border-color: rgba(227,165,58,0.5); }
+.tag.rate.t { color: var(--accent); border-color: var(--accent); }
+.tag.exp { color: var(--warn); border-color: var(--warn); }
+.tag.exp.soon { color: #ff8a5c; border-color: #ff8a5c; }
+.tag.exp.gone { color: var(--err); border-color: var(--err); }
+
 /* ── Abos (Watchlist) ───────────────────────────────────── */
 .watchlist { list-style: none; margin: 12px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .watchlist li { display: flex; align-items: center; gap: 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
