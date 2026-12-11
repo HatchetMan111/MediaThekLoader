@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { api } from "./api.js";
 import { SearchPanel, LinkPanel } from "./Panels.jsx";
 import { JobList } from "./JobList.jsx";
@@ -59,13 +59,16 @@ export default function App() {
   }, []);
 
   // Poll: solange etwas in Arbeit ist, alle 1.5 s, sonst alle 6 s.
+  const jobsRef = useRef(jobs);
+  useEffect(() => { jobsRef.current = jobs; }, [jobs]);
+  
   useEffect(() => {
     let alive = true;
     let timer;
     const tick = async () => {
       await refresh();
       if (!alive) return;
-      const busy = jobs.some((j) => j.status === "downloading" || j.status === "queued");
+      const busy = jobsRef.current.some((j) => j.status === "downloading" || j.status === "queued");
       timer = setTimeout(tick, busy ? 1500 : 6000);
     };
     tick();
@@ -73,7 +76,7 @@ export default function App() {
       alive = false;
       clearTimeout(timer);
     };
-  }, [refresh, jobs]);
+  }, [refresh]);
 
   const onCreated = () => {
     setNotice({ kind: "ok", text: "Zur Warteschlange hinzugefügt." });

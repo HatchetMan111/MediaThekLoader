@@ -15,6 +15,7 @@ export function FileManager() {
   const [entries, setEntries] = useState([]);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [confirmPath, setConfirmPath] = useState(null); // Pfad im Lösch-Bestätigungszustand
 
   const load = useCallback(async (p) => {
     setBusy(true);
@@ -33,13 +34,18 @@ export function FileManager() {
   useEffect(() => { load(""); }, [load]);
 
   async function del(entry) {
-    if (!window.confirm(`„${entry.name}" wirklich löschen?`)) return;
+    setConfirmPath(entry.path);
+  }
+
+  async function doDelete(entry) {
     setErr(null);
     try {
       await api.deleteFile(entry.path);
+      setConfirmPath(null);
       load(path);
     } catch (e) {
       setErr(e.message);
+      setConfirmPath(null);
     }
   }
 
@@ -85,7 +91,14 @@ export function FileManager() {
               {e.is_dir && (
                 <a className="btn tiny" href={api.fileDownloadUrl(e.path)} download>ZIP</a>
               )}
-              <button className="btn tiny danger" onClick={() => del(e)}>🗑</button>
+              {confirmPath === e.path ? (
+                <>
+                  <button className="btn tiny danger" onClick={() => doDelete(e)}>Sicher?</button>
+                  <button className="btn tiny" onClick={() => setConfirmPath(null)}>Nein</button>
+                </>
+              ) : (
+                <button className="btn tiny danger" onClick={() => del(e)}>🗑</button>
+              )}
             </span>
           </li>
         ))}

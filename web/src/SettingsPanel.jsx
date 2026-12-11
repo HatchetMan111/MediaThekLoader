@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./api.js";
 
-// Reihenfolge + Gruppen kommen aus der API (config.FIELD_META), damit die
-// Oberfläche keine Feldliste doppelt pflegt.
-const GROUP_ORDER = ["Ablage", "Worker", "Suche"];
+// Reihenfolge muss zu config.GROUP_ORDER passen (Backend liefert keine Metadaten).
+const GROUP_ORDER = ["Ablage", "Worker", "Suche", "Serien", "Poster"];
 
 export function SettingsPanel() {
   const [cfg, setCfg] = useState(null);

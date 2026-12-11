@@ -16,6 +16,15 @@ export function Gallery({ jobs, loading, onChanged }) {
   const done = jobs.filter((j) => j.status === "done");
   const [page, setPage] = useState(0);
 
+  // Seite zurücksetzen, wenn sich die Anzahl ändert (z. B. nach Löschen)
+  const prevCountRef = React.useRef(done.length);
+  React.useEffect(() => {
+    if (done.length !== prevCountRef.current) {
+      setPage(0);
+      prevCountRef.current = done.length;
+    }
+  }, [done.length]);
+
   const visible = useMemo(() => {
     const start = page * PAGE_SIZE;
     return done.slice(start, start + PAGE_SIZE);

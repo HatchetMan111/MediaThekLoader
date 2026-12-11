@@ -85,12 +85,12 @@ def _safe_name(title: str) -> str:
     return name[:180]
 
 
-def _extract_series_info(title: str) -> Optional[Tuple[str, int, int]]:
+def _extract_series_info(title: str) -> Optional[Tuple[str, int, int, str]]:
     """
     Extrahiert Serien-Info aus Titel.
     
     Returns:
-        (serientitel, staffel, episode) oder None wenn keine Serie erkannt
+        (serientitel, staffel, episode, episodentitel) oder None wenn keine Serie erkannt
     """
     if not title:
         return None
@@ -108,7 +108,13 @@ def _extract_series_info(title: str) -> Optional[Tuple[str, int, int]]:
             series_title = series_title.strip(" -:_.")
             if not series_title:
                 series_title = "Unbekannte Serie"
-            return (_safe_name(series_title), season, episode)
+            
+            # Episodentitel = alles nach dem Pattern (SxxExx - Titel oder SxxExx Titel)
+            after = title_clean[match.end():].lstrip(" -:_.").strip()
+            # Falls kein Episodentitel da ist, Fallback auf Serientitel
+            episode_title = after if after else series_title
+            
+            return (_safe_name(series_title), season, episode, _safe_name(episode_title))
     
     return None
 
@@ -124,6 +130,9 @@ class DownloadWorker:
         self._lock = threading.Lock()
         self._settings = config_mod.load(db)
         self._running = 0
+        # TVDb-Token-Cache (Auth nur einmal, Token ~24h gültig)
+        self._tvdb_token: Optional[str] = None
+        self._tvdb_token_at: float = 0.0
 
     # ----------------------------------------------------------- Lifecycle
 
@@ -251,16 +260,21 @@ class DownloadWorker:
             return None
         
         try:
+            # API-Key per Authorization-Header (nicht in URL → keine Leak in Logs)
+            headers = {
+                "Accept": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            }
             if is_series and series_title:
                 # TV Series suchen
-                search_url = f"{_TMDB_BASE}/search/tv?api_key={self._settings.get('tmdb_api_key')}&query={urllib.parse.quote(series_title)}&language=de-DE"
+                search_url = f"{_TMDB_BASE}/search/tv?query={urllib.parse.quote(series_title)}&language=de-DE"
             else:
                 # Film suchen
-                search_url = f"{_TMDB_BASE}/search/movie?api_key={self._settings.get('tmdb_api_key')}&query={urllib.parse.quote(title)}&language=de-DE"
+                search_url = f"{_TMDB_BASE}/search/movie?query={urllib.parse.quote(title)}&language=de-DE"
                 if year:
                     search_url += f"&year={year}"
             
-            req = urllib.request.Request(search_url, headers={"Accept": "application/json"})
+            req = urllib.request.Request(search_url, headers=headers)
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             
@@ -294,21 +308,24 @@ class DownloadWorker:
             return None
         
         try:
-            # Token holen
-            auth_url = f"{_TVDB_BASE}/login"
-            auth_data = json.dumps({"apikey": self._settings.get("tvdb_api_key")}).encode("utf-8")
-            pin = self._settings.get("tvdb_pin", "")
-            if pin:
-                auth_data = json.dumps({"apikey": self._settings.get("tvdb_api_key"), "pin": pin}).encode("utf-8")
-            
-            req = urllib.request.Request(auth_url, data=auth_data,
-                                       headers={"Content-Type": "application/json", "Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                auth_data = json.loads(resp.read().decode("utf-8"))
-            
-            token = auth_data.get("data", {}).get("token")
-            if not token:
-                return None
+            # Token aus Cache (20h gültig), sonst neu holen
+            now = time.time()
+            token = self._tvdb_token
+            if not token or (now - self._tvdb_token_at) > 20 * 3600:
+                auth_url = f"{_TVDB_BASE}/login"
+                payload = {"apikey": self._settings.get("tvdb_api_key")}
+                if pin:
+                    payload["pin"] = pin
+                auth_data = json.dumps(payload).encode("utf-8")
+                req = urllib.request.Request(auth_url, data=auth_data,
+                                           headers={"Content-Type": "application/json", "Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    auth_data = json.loads(resp.read().decode("utf-8"))
+                token = auth_data.get("data", {}).get("token")
+                if not token:
+                    return None
+                self._tvdb_token = token
+                self._tvdb_token_at = now
             
             headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
             
@@ -573,15 +590,10 @@ class DownloadWorker:
     @staticmethod
     def _cleanup_staging(staging: Path) -> None:
         """job-eigenen staging-Ordner leeren (Dateien + .part) und entfernen."""
+        import shutil
         try:
-            if not staging.is_dir():
-                return
-            for p in staging.iterdir():
-                try:
-                    p.unlink()
-                except Exception:  # noqa: BLE001
-                    pass
-            staging.rmdir()
+            if staging.is_dir():
+                shutil.rmtree(staging, ignore_errors=True)
         except Exception:  # noqa: BLE001
             pass
 
@@ -604,11 +616,12 @@ class DownloadWorker:
         # Serien-Erkennung
         series_info = _extract_series_info(title)
         if series_info:
-            series_title, season, episode = series_info
+            series_title, season, episode, episode_title = series_info
             is_series = True
         else:
             series_title = None
             season = episode = None
+            episode_title = None
             is_series = False
         
         title = _safe_name(title)
@@ -619,8 +632,8 @@ class DownloadWorker:
                 # Serie: <Serientitel>/Staffel XX/
                 season_dir = download_dir / series_title / f"Staffel {season:02d}"
                 season_dir.mkdir(parents=True, exist_ok=True)
-                # Dateiname: SxxExx - Episodentitel
-                ep_title = _safe_name(title)
+                # Dateiname: SxxExx - Episodentitel (nur Episodentitel, nicht voller Serientitel)
+                ep_title = episode_title or _safe_name(title)
                 final = season_dir / f"S{season:02d}E{episode:02d} - {ep_title}{src.suffix or '.mp4'}"
                 library_path = str(season_dir)
             else:
@@ -634,14 +647,22 @@ class DownloadWorker:
             final = download_dir / src.name
             library_path = None
 
+        # Thumbnail aus staging sichern (bevor MP4 verschoben wird)
+        staged_thumb = None
+        if settings.get("write_thumbnails"):
+            for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                cand = src.with_suffix(ext)
+                if cand.exists():
+                    staged_thumb = cand
+                    break
+
         # MP4 verschieben (staging → Ziel)
         if src.resolve() != final.resolve():
             src.replace(final)
 
-        # Thumbnail → poster.jpg neben der Datei
+        # Poster: TMDb/TVDb bevorzugt, Fallback MVW-Thumbnail
         poster_path = None
         if settings.get("write_thumbnails"):
-            # Erst TMDb/TVDb Poster versuchen
             img_data = self._fetch_poster(title, year, is_series, series_title, season)
             if img_data:
                 poster = final.with_name("poster.jpg")
@@ -650,17 +671,17 @@ class DownloadWorker:
                     poster_path = str(poster)
                 except Exception:  # noqa: BLE001
                     pass
-            # Fallback: MVW Thumbnail aus staging
-            if not poster_path:
-                poster_path = self._place_poster(final)
+            if not poster_path and staged_thumb:
+                try:
+                    poster = final.with_name("poster.jpg")
+                    staged_thumb.replace(poster)
+                    poster_path = str(poster)
+                except Exception:  # noqa: BLE001
+                    pass
 
         # .nfo schreiben (Titel/Jahr/Staffel/Episode) – Jellyfin liest das ohne TMDb
         if jellyfin:
             self._write_nfo(final, title, year, info, is_series, series_title, season, episode)
-
-        # info-json aufräumen (bleibt nur im staging, stört Jellyfin nicht)
-        self._cleanup_sidecars(src, final)
-        return str(final), poster_path, year, library_path
 
         # info-json aufräumen (bleibt nur im staging, stört Jellyfin nicht)
         self._cleanup_sidecars(src, final)
@@ -690,24 +711,6 @@ class DownloadWorker:
         up = str(info.get("upload_date") or "")
         if len(up) >= 4 and up[:4].isdigit():
             return int(up[:4])
-        return None
-
-    def _place_poster(self, final: Path) -> str | None:
-        """Thumbnail zu poster.jpg neben der finalen Datei verschieben.
-
-        yt-dlp schreibt das Thumbnail neben die Videodatei im staging.
-        Da das Video bereits nach `final` verschoben wurde, liegt das
-        Thumbnail nun neben `final` (mit demselben Stem, anderer Extension).
-        """
-        for ext in (".jpg", ".jpeg", ".png", ".webp"):
-            cand = final.with_suffix(ext)
-            if cand.exists():
-                poster = final.with_name("poster.jpg")
-                try:
-                    cand.replace(poster)
-                    return str(poster)
-                except Exception:  # noqa: BLE001
-                    return None
         return None
 
     def _write_nfo(self, final: Path, title: str, year: int | None, info: dict[str, Any],

@@ -8,6 +8,7 @@ export function SearchPanel({ onCreated }) {
   const [result, setResult] = useState(null); // {ok, results, error}
   const [selected, setSelected] = useState({}); // index -> true
   const [adding, setAdding] = useState(false);
+  const [addingOne, setAddingOne] = useState(null); // key "i-qi" des aktiven Chips
 
   async function runSearch(e) {
     e?.preventDefault();
@@ -112,11 +113,12 @@ export function SearchPanel({ onCreated }) {
                       {r.qualities.map((q, qi) => (
                         <button key={qi}
                                 className={qi === 0 ? "qual best" : "qual"}
+                                disabled={addingOne === `${i}-${qi}`}
                                 title={qi === 0 ? "Höchste Qualität (Standard) laden"
                                                 : "Diese (niedrigere) Qualität laden"}
-                                onClick={() => addOne(r, q)}>
-                          {q.label}
-                          {qi === 0 && <span className="qbest">★</span>}
+                                onClick={() => addOne(r, q, `${i}-${qi}`)}>
+                          {addingOne === `${i}-${qi}` ? "…" : q.label}
+                          {qi === 0 && addingOne !== `${i}-${qi}` && <span className="qbest">★</span>}
                           {q.size ? <span className="qsize">{fmtBytes(q.size)}</span> : null}
                         </button>
                       ))}
@@ -131,18 +133,22 @@ export function SearchPanel({ onCreated }) {
     </div>
   );
 
-  async function addOne(r, qual) {
+  async function addOne(r, qual, key) {
     // Ohne explizite Qualität: beste verfügbare (qualities[0]) laden.
     const q = qual || r.qualities?.[0];
     const url = q?.url || r.url;
     const title = q && q.label ? `${r.title} · ${q.label}` : r.title;
+    setAddingOne(key);
     try {
       await api.addJobs({ urls: [{
         url, title, channel: r.channel, duration: r.duration, source: "search",
+        playlist: (url || "").includes("list=") || (url || "").includes("/playlist"),
       }] });
       onCreated();
     } catch (e) {
       setResult((prev) => ({ ...prev, error: e.message }));
+    } finally {
+      setAddingOne(null);
     }
   }
 }
