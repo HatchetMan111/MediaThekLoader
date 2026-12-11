@@ -182,21 +182,18 @@ find_ct_by_hostname() {
   # Bei mehreren Treffern (Altlasten aus Fehlversuchen) den NEUESTEN (höchste ID)
   # zurückgeben – sonst aktualisiert man einen alten Container, während der
   # Nutzer den neuen ansieht (UI bleibt alt!).
-  local id found=""
+  # Wichtig: kein `grep ... && echo` in Schleifen/Pipelines – mit
+  # `set -Eeuo pipefail` würde ein No-Match (Exit 1) das Skript abbrechen.
+  local id found="" count=0
   for id in $(pct list 2>/dev/null | awk 'NR>1 {print $1}' | sort -n); do
     if pct config "$id" 2>/dev/null | awk -F': ' '/^hostname:/{print $2}' | grep -qx "$CT_HOSTNAME"; then
-      found="$id"  # letzter = höchste ID (sortiert aufsteigend)
+      found="$id"          # letzter = höchste ID (aufsteigend sortiert)
+      count=$((count + 1))
     fi
   done
-  if [ -n "$found" ]; then
-    local count
-    count=$(for id in $(pct list 2>/dev/null | awk 'NR>1 {print $1}'); do
-      pct config "$id" 2>/dev/null | awk -F': ' '/^hostname:/{print $2}' | grep -qx "$CT_HOSTNAME" && echo x
-    done | wc -l)
-    if [ "$count" -gt 1 ]; then
-      msg_warn "Mehrere Container mit Hostname '$CT_HOSTNAME' gefunden – nutze den neuesten (CT $found)."
-      msg_warn "Tipp: alte aufräumen: pct list | grep $CT_HOSTNAME"
-    fi
+  if [ "$count" -gt 1 ]; then
+    msg_warn "Mehrere Container mit Hostname '$CT_HOSTNAME' gefunden – nutze den neuesten (CT $found)."
+    msg_warn "Tipp: alte aufräumen: pct list | grep $CT_HOSTNAME"
   fi
   echo "$found"
 }
