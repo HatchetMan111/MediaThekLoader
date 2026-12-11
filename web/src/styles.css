@@ -238,6 +238,43 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 .tag.exp.soon { color: #ff8a5c; border-color: #ff8a5c; }
 .tag.exp.gone { color: var(--err); border-color: var(--err); }
 
+/* Top-Filterleiste */
+.filtersbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 8px; }
+.filtersbar select { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 7px 10px; font: inherit; }
+.filtersbar input[type="text"] { flex: 1; min-width: 180px; }
+.soonToggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--warn); cursor: pointer; }
+.genrochips { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 10px; }
+.topcard.clickable { cursor: pointer; }
+.topcard.clickable:hover { border-color: var(--accent); }
+.detailhint { margin-left: auto; font-size: 12px; color: var(--accent); align-self: center; }
+
+/* Detail-Modal */
+.modalOverlay { position: fixed; inset: 0; background: rgba(0,0,0,0.72); display: flex; align-items: flex-start; justify-content: center; padding: 24px 12px; z-index: 50; overflow-y: auto; }
+.modal { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; max-width: 720px; width: 100%; overflow: hidden; }
+.modal .backdrop { width: 100%; height: 220px; object-fit: cover; display: block; }
+.modalClose { position: absolute; top: 10px; right: 12px; width: 34px; height: 34px; border-radius: 50%; background: rgba(0,0,0,0.55); color: #fff; border: 1px solid rgba(255,255,255,0.25); font-size: 18px; cursor: pointer; z-index: 2; }
+.modalClose:hover { background: rgba(0,0,0,0.8); }
+.detailHead { display: flex; gap: 16px; padding: 16px; }
+.detailPoster { width: 110px; height: 165px; object-fit: cover; border-radius: 8px; flex-shrink: 0; background: var(--bg); }
+.detailTitle h3 { margin: 0 0 4px; font-size: 20px; }
+.detailTitle .tagline { color: var(--muted); font-style: italic; margin: 2px 0 8px; }
+.detailTags { margin: 6px 0; }
+.tag.ctry { text-transform: uppercase; }
+.ratings { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; }
+.rating.imdb { color: var(--warn); }
+.rating.tmdb { color: var(--accent); }
+.rating.rt { color: #fa5c5c; }
+.rating.mc { color: #7bd88a; }
+.rating small { color: var(--muted); }
+.modal h4 { margin: 4px 16px 8px; font-size: 13px; color: var(--muted); }
+.modal .overview { padding: 0 16px 12px; line-height: 1.55; font-size: 13px; }
+.offers { padding: 0 16px; display: flex; flex-direction: column; gap: 10px; }
+.offer { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.offerHead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.ochannel { font-weight: 700; }
+.offerBtns { display: flex; gap: 8px; flex-wrap: wrap; }
+.detailFoot { display: flex; align-items: center; gap: 10px; padding: 14px 16px 18px; }
+
 /* ── Abos (Watchlist) ───────────────────────────────────── */
 .watchlist { list-style: none; margin: 12px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .watchlist li { display: flex; align-items: center; gap: 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }

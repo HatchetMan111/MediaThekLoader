@@ -50,16 +50,16 @@ def _fetch() -> dict[str, Any]:
 
 
 def _norm_offer(offer: dict[str, Any], now_ts: int) -> dict[str, Any] | None:
-    """Ein Angebot normalisieren (nur wenn ladbar)."""
+    """Ein Angebot normalisieren (nur wenn ladbar). Alle Video-Spuren bleiben erhalten."""
     if offer.get("page_gone"):
         return None
-    videos = offer.get("videos") or []
+    videos_raw = offer.get("videos") or []
+    videos = []
+    for v in videos_raw:
+        vurl = (v.get("url") or "").strip()
+        if vurl:
+            videos.append({"url": vurl, "label": v.get("label") or "Deutsch"})
     if not videos:
-        return None
-    # Erste Video-Spur nehmen (Deutsch zuerst in der Liste üblich); Label merken
-    video = videos[0]
-    vurl = (video.get("url") or "").strip()
-    if not vurl:
         return None
     until = offer.get("until")
     days_left = None
@@ -71,8 +71,9 @@ def _norm_offer(offer: dict[str, Any], now_ts: int) -> dict[str, Any] | None:
             return None  # bereits abgelaufen
     return {
         "channel": (offer.get("channel") or "").strip() or None,
-        "url": vurl,
-        "label": video.get("label") or "Deutsch",
+        "url": videos[0]["url"],
+        "label": videos[0]["label"],
+        "videos": videos,
         "variants": offer.get("variants") or [],
         "until": until_iso,
         "days_left": days_left,
@@ -94,16 +95,27 @@ def _normalize(data: dict[str, Any]) -> list[dict[str, Any]]:
         untils = [o["days_left"] for o in offers if o["days_left"] is not None]
         offers.sort(key=lambda o: (o["days_left"] is None, o["days_left"] or 9999))
         poster = f.get("poster") or ""
+        backdrop = f.get("backdrop") or ""
         out.append({
             "title": (f.get("title") or "").strip(),
+            "original_title": (f.get("original_title") or "").strip() or None,
             "year": f.get("year"),
             "runtime": f.get("runtime"),
             "genres": f.get("genres") or [],
-            "overview": (f.get("overview") or "")[:400],
+            "countries": f.get("countries") or [],
+            "fsk": f.get("fsk"),
+            "overview": (f.get("overview") or "")[:1200],
+            "tagline": (f.get("tagline") or "").strip() or None,
             "poster_url": f"{IMAGE_BASE}{poster}" if poster else None,
+            "backdrop_url": f"https://image.tmdb.org/t/p/w780{backdrop}" if backdrop else None,
             "imdb_rating": f.get("imdb_rating"),
+            "imdb_votes": f.get("imdb_votes"),
             "tmdb_rating": f.get("tmdb_rating"),
+            "tmdb_votes": f.get("tmdb_votes"),
+            "rt": f.get("rt"),
+            "mc": f.get("mc"),
             "tmdb_id": f.get("tmdb_id"),
+            "imdb_id": f.get("imdb_id"),
             "offers": offers,
             "days_left": min(untils) if untils else None,
             "first_seen": f.get("first_seen") or 0,
