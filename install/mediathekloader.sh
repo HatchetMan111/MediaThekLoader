@@ -345,7 +345,7 @@ do_install() {
   # (Einzel-`pct push` von Verzeichnissen legt diese teils als Dateien ab,
   # was `cp` im Inner-Skript zerschiesst.)
   local app_tar="$stage/app.tar.gz"
-  tar -czf "$app_tar" -C "$work" src web systemd requirements.txt || die "App-Tarball fehlgeschlagen"
+  tar -czf "$app_tar" -C "$work" src web systemd scripts requirements.txt || die "App-Tarball fehlgeschlagen"
   pct push "$ctid" "$app_tar" /root/mediathekloader-app.tar.gz --perms 0644 >/dev/null
   pct exec "$ctid" -- mkdir -p /root/mediathekloader-src >/dev/null
   pct exec "$ctid" -- tar -xzf /root/mediathekloader-app.tar.gz -C /root/mediathekloader-src >/dev/null
