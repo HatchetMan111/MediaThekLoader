@@ -220,11 +220,13 @@ export function TopList({ onCreated }) {
           const exp = expiryBadge(it.days_left);
           return (
             <div className="topcard clickable" key={it.tmdb_id || i} onClick={() => setSelected(it)}>
-              {it.poster_url ? (
-                <img src={it.poster_url} alt="" loading="lazy" />
-              ) : (
-                <div className="noimg">🎬</div>
-              )}
+              <div className="posterWrap">
+                {it.poster_url ? (
+                  <img src={it.poster_url} alt="" loading="lazy" />
+                ) : (
+                  <div className="noimg">🎬</div>
+                )}
+              </div>
               <div className="topbody">
                 <span className="ttitle" title={it.title}>
                   {it.title}{it.year ? ` (${it.year})` : ""}
