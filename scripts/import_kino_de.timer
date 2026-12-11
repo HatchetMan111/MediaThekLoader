@@ -1,0 +1,10 @@
+[Unit]
+Description=Regelmäßiger Import von mediathek.kino.de Feeds (täglich)
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target

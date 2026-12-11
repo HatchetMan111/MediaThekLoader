@@ -1,0 +1,20 @@
+[Unit]
+Description=Import mediathek.kino.de Feeds in MediathekLoader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=mediathekloader
+WorkingDirectory=/opt/mediathekloader
+Environment=PATH=/opt/mediathekloader/venv/bin:/usr/local/bin:/usr/bin:/bin
+# Python-Script ausführen
+ExecStart=/opt/mediathekloader/venv/bin/python /opt/mediathekloader/scripts/import_kino_de.py \
+    --categories filme serien doku kinder \
+    --only-expiring \
+    --ml-url http://localhost:8780/api
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

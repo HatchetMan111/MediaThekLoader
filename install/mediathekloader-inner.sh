@@ -90,6 +90,17 @@ systemctl enable mediathekloader.service >/dev/null 2>&1 || true
 # ist `--now` ein No-op und der alte Prozess mit altem Code bleibt im Speicher.
 systemctl restart mediathekloader.service >/dev/null 2>&1 || true
 
+# Kino-Import Script + Timer installieren
+msg_info "Kino-Import (mediathek.kino.de) einrichten"
+mkdir -p "$APP_DIR/scripts"
+cp "$APP_DIR/scripts/import_kino_de.py" "$APP_DIR/scripts/import_kino_de.py" 2>/dev/null || true
+cp "$APP_DIR/scripts/import_kino_de.service" /etc/systemd/system/
+cp "$APP_DIR/scripts/import_kino_de.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now import_kino_de.timer >/dev/null 2>&1 || true
+# Einmalig sofort laufen lassen (im Hintergrund)
+systemctl start import_kino_de.service >/dev/null 2>&1 || true
+
 msg_info "Warte auf API"
 for _ in $(seq 1 40); do
   if curl -fs -m 2 "http://127.0.0.1:$APP_PORT/api/health" >/dev/null 2>&1; then
