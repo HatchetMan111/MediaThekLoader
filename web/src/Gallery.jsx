@@ -44,13 +44,11 @@ export function Gallery({ jobs, loading, onChanged }) {
       <div className="gallery">
         {visible.map((j) => (
           <div className="card" key={j.id}>
-            <div className="posterWrap">
-              {j.poster_path ? (
-                <img src={api.posterUrl(j.id)} alt="" loading="lazy" />
-              ) : (
-                <div className="noimg">🎬</div>
-              )}
-            </div>
+            {j.poster_path ? (
+              <img src={api.posterUrl(j.id)} alt="" loading="lazy" />
+            ) : (
+              <div className="noimg">🎬</div>
+            )}
             <div className="cardbody">
               <span className="ctitle" title={j.title}>{j.title}</span>
               <span className="cmeta">

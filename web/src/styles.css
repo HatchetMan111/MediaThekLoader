@@ -156,7 +156,7 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 
 .joblist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
 .job { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; gap: 12px; }
-.job .poster { width: 54px; height: 80px; object-fit: cover; border-radius: 6px; flex-shrink: 0; background: var(--bg); }
+.job .poster { width: 72px; height: auto; max-height: 96px; object-fit: cover; border-radius: 6px; flex-shrink: 0; background: var(--bg); }
 .job .jobtop { flex: 1; min-width: 0; }
 .job .jobbody { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .job.done { border-color: rgba(53,196,106,0.4); }
@@ -215,9 +215,8 @@ input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--ac
 /* ── Galerie (Vorschauliste) ────────────────────────────── */
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; overflow-y: auto; }
 .gallery .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
-.gallery .card .posterWrap { aspect-ratio: 2 / 3; overflow: hidden; flex-shrink: 0; background: var(--bg); }
-.gallery .card .posterWrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.gallery .card .noimg { width: 100%; height: 100%; display: grid; place-items: center; font-size: 32px; opacity: 0.5; }
+.gallery .card img { width: 100%; height: auto; display: block; background: var(--bg); }
+.gallery .card .noimg { width: 100%; aspect-ratio: 16 / 9; display: grid; place-items: center; background: var(--bg); font-size: 32px; opacity: 0.5; }
 .gallery .cardbody { padding: 8px; display: flex; flex-direction: column; gap: 4px; }
 .gallery .ctitle { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gallery .cmeta { font-size: 11px; color: var(--muted); }

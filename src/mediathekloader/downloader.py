@@ -119,6 +119,46 @@ def _extract_series_info(title: str) -> Optional[Tuple[str, int, int, str]]:
     return None
 
 
+def _path_size(path: str) -> int:
+    """Größe einer Datei oder Summe eines Ordners (Playlist)."""
+    p = Path(path)
+    try:
+        if p.is_dir():
+            return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+        if p.exists():
+            return p.stat().st_size
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
+def _free_mb(path: Path) -> int | None:
+    """Freier Speicher (MB) des Dateisystems, auf dem `path` liegt."""
+    try:
+        import shutil
+        return int(shutil.disk_usage(str(path)).free / (1024 * 1024))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _friendly_error(msg: str) -> str:
+    """Übersetzt häufige yt-dlp-Fehler in einen verständlichen Hinweis."""
+    low = msg.lower()
+    if "http 500" in low or "http 502" in low or "http 503" in low:
+        return ("Quelle antwortet mit HTTP 5xx. Bei YouTube hilft meist ein "
+                "aktuelleres yt-dlp oder ein späterer Versuch; ÖR-Mediathek-Links "
+                "funktionieren in der Regel. Rohmeldung: " + msg[:300])
+    if "sign in to confirm" in low or "not a bot" in low:
+        return ("YouTube verlangt eine Bestätigung (Bot-Schutz). Bitte später "
+                "erneut versuchen oder einen ÖR-Mediathek-Link nutzen. Rohmeldung: "
+                + msg[:300])
+    if "unsupported url" in low:
+        return ("URL wird nicht unterstützt. Bitte einen direkten Video-Link "
+                "(mp4/m3u8) oder eine Mediathek-/YouTube-Seite einfügen. Rohmeldung: "
+                + msg[:300])
+    return msg[:500]
+
+
 class DownloadWorker:
     """Hintergrund-Pool, der queued Jobs abarbeitet."""
 
