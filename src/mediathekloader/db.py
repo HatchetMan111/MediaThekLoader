@@ -250,6 +250,29 @@ class Database:
             )
             return cur.rowcount
 
+    def claim_job(self, job_id: int) -> bool:
+        """Job atomar von 'queued' nach 'downloading' übernehmen.
+
+        Verhindert, dass zwei Worker-Threads denselben Job starten (Race).
+        Rückgabe True, wenn dieser Aufruf den Job erfolgreich beansprucht hat.
+        """
+        with self.transaction() as con:
+            cur = con.execute(
+                "UPDATE jobs SET status='downloading', updated_at=? "
+                "WHERE id=? AND status='queued'",
+                (now_iso(), job_id),
+            )
+            return cur.rowcount == 1
+
+    def find_active_by_url(self, url: str) -> dict[str, Any] | None:
+        """Existierender Job (queued/downloading/done) mit dieser URL?"""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM jobs WHERE url=? AND status IN ('queued','downloading','done') "
+                "ORDER BY id DESC LIMIT 1", (url,),
+            ).fetchone()
+        return dict(row) if row else None
+
     def stats(self) -> dict[str, Any]:
         with self._lock:
             rows = self.conn.execute(

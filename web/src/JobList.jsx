@@ -113,18 +113,20 @@ export function JobList({ jobs, loading, onChanged }) {
   );
 
   async function retry(id) {
-    // "Erneut" = Job löschen und als neuen queued anlegen (URL bleibt gleich).
+    // "Erneut" = Job löschen und als neuen queued anlegen (URL + Playlist behalten).
     const job = jobs.find((x) => x.id === id);
     if (!job) return;
+    setErr(null);
     try {
       await api.deleteJob(id);
       await api.addJobs({
         url: job.url, title: job.title, source: job.source,
         channel: job.channel, duration: job.duration,
+        playlist: job.is_playlist,
       });
       onChanged();
-    } catch {
-      /* ignorieren */
+    } catch (e) {
+      setErr(`Erneut fehlgeschlagen: ${e.message}`);
     }
   }
 }

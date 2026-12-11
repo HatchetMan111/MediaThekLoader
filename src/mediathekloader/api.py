@@ -23,7 +23,7 @@ import logging
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -55,6 +55,28 @@ def _is_playlist(url: str, override) -> bool:
         return bool(override)
     u = (url or "").lower()
     return ("list=" in u) or ("/playlist" in u) or ("&index=" in u and "list=" in u)
+
+
+def _cleanup_temp(path: Path) -> None:
+    """Temporäres ZIP-Verzeichnis nach dem Senden entfernen."""
+    import shutil
+    try:
+        shutil.rmtree(path.parent, ignore_errors=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _make_zip(folder: Path, background: BackgroundTasks) -> FileResponse:
+    """Ordner als ZIP packen; Temp-Dateien werden nach dem Senden gelöscht."""
+    import shutil
+    import tempfile
+
+    tmpdir = Path(tempfile.mkdtemp())
+    tmp = tmpdir / f"{folder.name}.zip"
+    shutil.make_archive(str(tmp.with_suffix("")), "zip", root_dir=str(folder))
+    background.add_task(_cleanup_temp, tmp)
+    return FileResponse(str(tmp), filename=f"{folder.name}.zip",
+                        media_type="application/zip")
 
 
 def _purge_job_files(job: dict) -> None:
@@ -205,7 +227,19 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
     def add_jobs(payload: dict):
         payload = payload or {}
         created: list[int] = []
+        skipped: list[str] = []  # URLs, die bereits existieren (Dedupe)
         # Sammel-Upload (mehrere Treffer / mehrere URLs)
+        def _add_one(title, url, source, channel, duration, playlist):
+            if not url:
+                return
+            existing = db.find_active_by_url(url)
+            if existing:
+                skipped.append(url)
+                return
+            created.append(db.add_job(title=title, url=url, source=source,
+                                      channel=channel, duration=duration,
+                                      is_playlist=_is_playlist(url, playlist)))
+
         urls = payload.get("urls")
         if isinstance(urls, list):
             for entry in urls:
@@ -219,24 +253,15 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
                 else:
                     url, title, channel, duration, source = str(entry), str(entry), None, None, "link"
                     playlist = None
-                if not url:
-                    continue
-                created.append(db.add_job(title=title, url=url, source=source,
-                                          channel=channel, duration=duration,
-                                          is_playlist=_is_playlist(url, playlist)))
+                _add_one(title, url, source, channel, duration, playlist)
         else:
             url = payload.get("url")
             if not url:
                 raise HTTPException(400, "Keine URL übergeben.")
-            created.append(db.add_job(
-                title=payload.get("title") or url,
-                url=url,
-                source=payload.get("source", "link"),
-                channel=payload.get("channel"),
-                duration=payload.get("duration"),
-                is_playlist=_is_playlist(url, payload.get("playlist")),
-            ))
-        return {"created": created}
+            _add_one(payload.get("title") or url, url,
+                     payload.get("source", "link"), payload.get("channel"),
+                     payload.get("duration"), payload.get("playlist"))
+        return {"created": created, "skipped": skipped}
 
     @app.get("/api/jobs")
     def list_jobs(status: str | None = None, limit: int = Query(500, ge=1, le=2000)):
@@ -307,7 +332,7 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
     # ----------------------------------------------------------- Datei
 
     @app.get("/api/file/{job_id}")
-    def get_file(job_id: int):
+    def get_file(job_id: int, background: BackgroundTasks):
         job = db.get_job(job_id)
         if not job:
             raise HTTPException(404, "Job nicht gefunden.")
@@ -317,14 +342,7 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         if not path.exists():
             raise HTTPException(410, "Datei fehlt auf der Platte.")
         if path.is_dir():
-            # Playlist = Ordner → als ZIP ausliefern.
-            import shutil
-            import tempfile
-
-            tmp = Path(tempfile.mkdtemp()) / f"{path.name}.zip"
-            shutil.make_archive(str(tmp.with_suffix("")), "zip", root_dir=str(path))
-            return FileResponse(str(tmp), filename=f"{path.name}.zip",
-                                media_type="application/zip")
+            return _make_zip(path, background)  # Playlist-Ordner als ZIP
         return FileResponse(str(path), filename=path.name,
                             media_type="application/octet-stream")
 
@@ -417,18 +435,12 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         return {"path": str(target.relative_to(base)), "entries": entries}
 
     @app.get("/api/files/download")
-    def download_file(path: str):
-        import shutil
-        import tempfile
-
+    def download_file(path: str, background: BackgroundTasks):
         target = _safe_path(path)
         if not target.exists():
             raise HTTPException(404, "Datei nicht gefunden.")
         if target.is_dir():
-            tmp = Path(tempfile.mkdtemp()) / f"{target.name}.zip"
-            shutil.make_archive(str(tmp.with_suffix("")), "zip", root_dir=str(target))
-            return FileResponse(str(tmp), filename=f"{target.name}.zip",
-                                media_type="application/zip")
+            return _make_zip(target, background)
         return FileResponse(str(target), filename=target.name,
                             media_type="application/octet-stream")
 

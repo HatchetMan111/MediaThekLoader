@@ -170,6 +170,8 @@ class DownloadWorker:
         self._lock = threading.Lock()
         self._settings = config_mod.load(db)
         self._running = 0
+        # Fortschritts-Throttle: job_id -> (zuletzt geschriebener %, Zeitstempel)
+        self._progress_last: dict[int, tuple[float, float]] = {}
         # TVDb-Token-Cache (Auth nur einmal, Token ~24h gültig)
         self._tvdb_token: Optional[str] = None
         self._tvdb_token_at: float = 0.0
@@ -225,13 +227,22 @@ class DownloadWorker:
             if not jobs:
                 self._stop.wait(2.0)
                 continue
-            job = jobs[0]
+            # Atomar beanspruchen – verhindert Doppelstart durch 2 Threads
+            claimed = None
+            for cand in jobs:
+                if self.db.claim_job(cand["id"]):
+                    claimed = cand
+                    claimed["status"] = "downloading"
+                    break
+            if claimed is None:
+                continue  # alle bereits von anderen Threads übernommen
             try:
-                self._run_job(job)
+                self._run_job(claimed)
             except Exception as exc:  # noqa: BLE001 – ein Job killt nie den Thread
-                log.exception("Worker-Fehler bei Job %s: %s", job["id"], exc)
-                self.db.update_job(job["id"], status="error",
-                                   error=f"{type(exc).__name__}: {exc}")
+                log.exception("Worker-Fehler bei Job %s: %s", claimed["id"], exc)
+                if self.db.get_job(claimed["id"]) is not None:
+                    self.db.update_job(claimed["id"], status="error",
+                                       error=f"{type(exc).__name__}: {exc}")
 
     # ----------------------------------------------------------- Watchlist
 
@@ -554,6 +565,11 @@ class DownloadWorker:
         max_attempts = max(1, int(settings["retries"]))
         last_err = ""
         while attempts < max_attempts and not self._stop.is_set():
+            # Gelöschter Job: nicht weiter versuchen (Download wurde abgebrochen)
+            if self.db.get_job(job_id) is None:
+                log.info("Job %s wurde gelöscht – Abbruch", job_id)
+                self._cleanup_staging(staging)
+                return
             attempts += 1
             self.db.update_job(job_id, attempts=attempts)
             try:
@@ -821,6 +837,20 @@ class DownloadWorker:
         with self._lock:
             self._pids[job_id] = proc
 
+        # stderr parallel entleeren (sonst Deadlock bei vollem Pipe-Puffer).
+        # Nur die letzten Zeilen für die Fehlerausgabe behalten.
+        from collections import deque
+        err_lines: deque[str] = deque(maxlen=30)
+
+        def _drain_stderr():
+            if proc.stderr is None:
+                return
+            for ln in proc.stderr:
+                err_lines.append(ln.rstrip())
+
+        drain = threading.Thread(target=_drain_stderr, name=f"err-{job_id}", daemon=True)
+        drain.start()
+
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
@@ -835,7 +865,8 @@ class DownloadWorker:
                 self._pids.pop(job_id, None)
 
         if proc.returncode != 0:
-            err = proc.stderr.read() if proc.stderr else ""
+            drain.join(timeout=2)
+            err = "\n".join(err_lines).strip()
             raise subprocess.CalledProcessError(proc.returncode, cmd, stderr=err)
 
         if is_playlist:
@@ -873,7 +904,12 @@ class DownloadWorker:
             speed = parts[1].strip()
         if len(parts) > 2 and parts[2].strip():
             eta = parts[2].strip()
-        # Nicht bei jeder Zeile schreiben – reduziert DB-Last, UI bleibt flüssig.
+        # Throttle: DB-Schreiben kostet – nur bei ≥1% Änderung oder ≥1s Abstand
+        now = time.time()
+        last = self._progress_last.get(job_id, (0.0, 0.0))
+        if pct - last[0] < 1.0 and (now - last[1]) < 1.0 and pct < 100:
+            return
+        self._progress_last[job_id] = (pct, now)
         self.db.update_job(job_id, progress=round(pct, 1), speed=speed, eta=eta)
 
 

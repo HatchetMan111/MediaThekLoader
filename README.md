@@ -12,6 +12,15 @@ eigenen PC laden.
 > Die laufen nicht in diesen Mediatheken — dafür liefert die Suche 0 Treffer.
 > Für den Eigenbedarf: bitte nur herunterladen, was du privat nutzen darfst.
 
+<p align="center">
+  <a href="docs/media/promo.mp4">
+    <img src="docs/media/promo-post.jpg" alt="MediathekLoader – Kurz-Demo (MP4, 33 s)" width="720">
+  </a>
+</p>
+
+<p align="center"><b>▶ <a href="docs/media/promo.mp4">Kurz-Demo ansehen</a></b> (33 s, MP4) ·
+Screenshot-Animation: <a href="docs/media/promo.gif">promo.gif</a></p>
+
 ---
 
 ## 🚀 Installation (Einzeiler, auf dem Proxmox-Host als root)
