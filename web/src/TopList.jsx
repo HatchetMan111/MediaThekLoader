@@ -46,7 +46,8 @@ export function TopList({ onCreated }) {
   const [fskMax, setFskMax] = useState(18);      // FSK <= Wert
   const [onlySoon, setOnlySoon] = useState(false);
   const [sort, setSort] = useState("new");
-  const [showAll, setShowAll] = useState(false);
+  const [limit, setLimit] = useState(30); // schrittweis laden (Infinite Scroll)
+  const sentinelRef = React.useRef(null);
 
   // Detailseite
   const [selected, setSelected] = useState(null); // item
@@ -106,8 +107,24 @@ export function TopList({ onCreated }) {
     return out;
   }, [items, query, genre, channel, minRating, fskMax, onlySoon, sort]);
 
-  const visible = showAll ? filtered : filtered.slice(0, 60);
-  const resetPage = () => setShowAll(false);
+  const visible = filtered.slice(0, limit);
+  const hasMore = filtered.length > limit;
+  const loadMore = () => setLimit((l) => l + 30);
+  // Bei Filter-/Sortwechsel von vorn laden
+  useEffect(() => { setLimit(30); }, [query, genre, channel, minRating, fskMax, onlySoon, sort]);
+
+  // Auto-Load beim Scrollen (Sentinel am Listenende); Button als Fallback,
+  // falls IntersectionObserver in der Webview nicht feuert.
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore) return;
+    const io = new IntersectionObserver(
+      (es) => { if (es.some((e) => e.isIntersecting)) loadMore(); },
+      { rootMargin: "600px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, visible.length]);
 
   async function addOffer(it, offer, video, key) {
     setAddingKey(key);
@@ -153,19 +170,19 @@ export function TopList({ onCreated }) {
       {/* ── Filterleiste ── */}
       <div className="filtersbar">
         <input type="text" placeholder="🔍 Titel oder Genre suchen …"
-               value={query} onChange={(e) => { setQuery(e.target.value); resetPage(); }} />
-        <select value={channel} onChange={(e) => { setChannel(e.target.value); resetPage(); }}>
+               value={query} onChange={(e) => { setQuery(e.target.value) }} />
+        <select value={channel} onChange={(e) => { setChannel(e.target.value) }}>
           <option value="">Alle Sender</option>
           {channels.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
-        <select value={minRating} onChange={(e) => { setMinRating(Number(e.target.value)); resetPage(); }}>
+        <select value={minRating} onChange={(e) => { setMinRating(Number(e.target.value)) }}>
           <option value={0}>Alle Bewertungen</option>
           <option value={6}>IMDb ≥ 6,0</option>
           <option value={7}>IMDb ≥ 7,0</option>
           <option value={7.5}>IMDb ≥ 7,5</option>
           <option value={8}>IMDb ≥ 8,0</option>
         </select>
-        <select value={fskMax} onChange={(e) => { setFskMax(Number(e.target.value)); resetPage(); }}>
+        <select value={fskMax} onChange={(e) => { setFskMax(Number(e.target.value)) }}>
           <option value={18}>FSK egal</option>
           <option value={0}>FSK 0</option>
           <option value={6}>max FSK 6</option>
@@ -177,17 +194,17 @@ export function TopList({ onCreated }) {
         </select>
         <label className="soonToggle">
           <input type="checkbox" checked={onlySoon}
-                 onChange={(e) => { setOnlySoon(e.target.checked); resetPage(); }} />
+                 onChange={(e) => { setOnlySoon(e.target.checked) }} />
           Nur bald ablaufend (≤14 Tage)
         </label>
       </div>
 
       <div className="genrochips">
         <button className={genre === "" ? "chip active" : "chip"}
-                onClick={() => { setGenre(""); resetPage(); }}>Alle Genres</button>
+                onClick={() => { setGenre("") }}>Alle Genres</button>
         {genres.slice(0, 14).map((g) => (
           <button key={g} className={genre === g ? "chip active" : "chip"}
-                  onClick={() => { setGenre(genre === g ? "" : g); resetPage(); }}>{g}</button>
+                  onClick={() => { setGenre(genre === g ? "" : g) }}>{g}</button>
         ))}
       </div>
 
@@ -241,10 +258,14 @@ export function TopList({ onCreated }) {
         })}
       </div>
 
-      {!showAll && filtered.length > 60 && (
-        <button className="btn" onClick={() => setShowAll(true)}>
-          Alle {filtered.length} Filme anzeigen
+      <div ref={sentinelRef} style={{ height: 1 }} />
+      {hasMore && (
+        <button className="btn" onClick={loadMore}>
+          Mehr laden ({visible.length} von {filtered.length})
         </button>
+      )}
+      {!hasMore && filtered.length > 0 && (
+        <p className="muted small">Alle {filtered.length} Filme geladen.</p>
       )}
 
       {selected && (
