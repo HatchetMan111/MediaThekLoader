@@ -470,6 +470,15 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         if assets.exists():
             app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
 
+        @app.get("/favicon.svg")
+        @app.get("/favicon.ico")
+        def favicon():
+            f = WEB_DIST / "favicon.svg"
+            if f.exists():
+                return FileResponse(str(f), media_type="image/svg+xml",
+                                    headers={"Cache-Control": "public, max-age=86400"})
+            raise HTTPException(404, "Kein Favicon.")
+
         @app.get("/")
         def index():
             # no-cache: der Browser soll die aktuelle UI holen (Assets sind
