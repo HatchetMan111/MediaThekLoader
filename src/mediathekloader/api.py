@@ -292,6 +292,16 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
             raise HTTPException(404, "Job nicht gefunden.")
         return {"priority": db.bump_priority(job_id)}
 
+    @app.post("/api/jobs/clear")
+    def clear_jobs(payload: dict):
+        """Warteschlange leeren (queued+error löschen). Done-Dateien bleiben."""
+        statuses = (payload or {}).get("statuses") or ["queued", "error"]
+        statuses = [s for s in statuses if s in ("queued", "error")]
+        # Laufende Downloads abbrechen, falls betroffen (nur queued/error –
+        # downloading wird nicht gelöscht, daher hier kein Cancel nötig)
+        n = db.clear_jobs(statuses)
+        return {"deleted": n}
+
     # ----------------------------------------------------------- Queue-Steuerung
 
     @app.post("/api/queue/pause")

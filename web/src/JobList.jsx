@@ -5,6 +5,8 @@ import { api } from "./api.js";
 export function JobList({ jobs, loading, onChanged }) {
   const [filter, setFilter] = useState("all");
   const [err, setErr] = useState(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const clearable = jobs.filter((j) => j.status === "queued" || j.status === "error").length;
 
   const shown = jobs.filter((j) => {
     if (filter === "all") return true;
@@ -31,6 +33,18 @@ export function JobList({ jobs, loading, onChanged }) {
     }
   }
 
+  async function clearQueue() {
+    setErr(null);
+    try {
+      await api.clearJobs();
+      setConfirmClear(false);
+      onChanged();
+    } catch (e) {
+      setErr(`Leeren fehlgeschlagen: ${e.message}`);
+      setConfirmClear(false);
+    }
+  }
+
   return (
     <div className="panel fill">
       <div className="listhead">
@@ -45,6 +59,21 @@ export function JobList({ jobs, loading, onChanged }) {
             <button key={k} className={filter === k ? "chip active" : "chip"}
                     onClick={() => setFilter(k)}>{label}</button>
           ))}
+          {clearable > 0 && (
+            confirmClear ? (
+              <>
+                <button className="btn tiny danger" onClick={clearQueue}>
+                  Wirklich {clearable} löschen?
+                </button>
+                <button className="btn tiny" onClick={() => setConfirmClear(false)}>Nein</button>
+              </>
+            ) : (
+              <button className="btn tiny danger" title="Alle wartenden + fehlerhaften Jobs löschen"
+                      onClick={() => setConfirmClear(true)}>
+                🗑 Queue leeren ({clearable})
+              </button>
+            )
+          )}
         </div>
       </div>
       {err && <p className="warn">{err}</p>}

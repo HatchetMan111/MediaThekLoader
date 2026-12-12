@@ -273,6 +273,16 @@ class Database:
             ).fetchone()
         return dict(row) if row else None
 
+    def clear_jobs(self, statuses: list[str]) -> int:
+        """Jobs mit gegebenen Status löschen (z. B. queued+error). Rückgabe: Anzahl."""
+        statuses = [s for s in statuses if s in ("queued", "error", "done")]
+        if not statuses:
+            return 0
+        with self.transaction() as con:
+            ph = ",".join("?" * len(statuses))
+            cur = con.execute(f"DELETE FROM jobs WHERE status IN ({ph})", statuses)
+            return cur.rowcount
+
     def stats(self) -> dict[str, Any]:
         with self._lock:
             rows = self.conn.execute(

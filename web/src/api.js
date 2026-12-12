@@ -31,6 +31,8 @@ export const api = {
   listJobs: (status) =>
     req("/api/jobs" + (status ? `?status=${encodeURIComponent(status)}` : "")),
   deleteJob: (id) => req(`/api/jobs/${id}`, { method: "DELETE" }),
+  clearJobs: () =>
+    req("/api/jobs/clear", { method: "POST", body: JSON.stringify({ statuses: ["queued", "error"] }) }),
   fileUrl: (id) => `/api/file/${id}`,
   posterUrl: (id) => `/api/poster/${id}`,
   disk: () => req("/api/disk"),
