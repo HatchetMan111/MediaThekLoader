@@ -50,7 +50,7 @@ bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/Mediathek
 | CT-ID | automatisch die nächste freie (`pvesh get /cluster/nextid`, überschreibbar via `--id`) |
 | Hostname | `mediathekloader` |
 | Template | Debian 13, Architektur-gefiltert, bei Bedarf `pveam download` |
-| Storage | bevorzugt **Thin-Pool** (`local-lvm`), nie die Host-Root-Platte |
+| Storage | **Auswahl beim Install**: Menü mit freiem Platz (Empfehlung = größter Thin-Pool), oder `--storage <name>` |
 | Ressourcen | 2 vCPU · 2048 MB RAM · 512 MB Swap · 16 GB Disk |
 | Features | `unprivileged=1`, `nesting=1,keyctl=1`, `onboot=1`, DHCP |
 | Dienste | `mediathekloader` (systemd, `Restart=always`, Autostart) |

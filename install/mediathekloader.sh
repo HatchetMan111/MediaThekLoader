@@ -207,23 +207,74 @@ next_free_ctid() {
   }
 }
 
-# Bevorzugt Thin-Pools (local-lvm) statt dir-Storages: neue Container landen
+# Bevorzugt Thin-Pools (lvmthin) statt dir-Storages: neue Container landen
 # automatisch auf dem großen Pool, nie auf der Host-Root-Platte.
+# WICHTIG: Der pvesm-Typ heißt "lvmthin" (nicht "thin")! Deshalb hier beide.
+# Interaktiv (TTY): Auswahlmenü mit freiem Speicher. Ohne TTY: Auto-Empfehlung.
 pick_storage() {
   if [ -n "$CT_STORAGE" ]; then echo "$CT_STORAGE"; return; fi
   # Wichtig: KEIN -F'[[:space:]]+' – pvesm status rückt mit führenden Leerzeichen
   # ein, wodurch ein explizites -F ein leeres erstes Feld erzeugt und alle
   # Spalten verschiebt. Der Default-Modus von awk trimmt führenden Whitespace:
-  # $1=Name  $2=Typ (thin|dir|…)  $3=Status (active|…).
-  local name
-  name="$(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && $2=="thin" {print $1; exit}')"
-  [ -n "$name" ] || name="$(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && $2=="dir" {print $1; exit}')"
-  if [ -z "$name" ]; then
-    msg_error "Kein aktiver Storage (Typ thin/dir) gefunden. Verfügbare Storages:"
+  # $1=Name  $2=Typ (lvmthin|dir|…)  $3=Status (active|…)  $6=Available(KiB)
+  local recommended avail_kib
+  recommended="$(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && ($2=="lvmthin"||$2=="thin") {print $1; exit}')"
+  [ -n "$recommended" ] || recommended="$(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && $2=="dir" {print $1; exit}')"
+  if [ -z "$recommended" ]; then
+    msg_error "Kein aktiver Storage (Typ lvmthin/dir) gefunden. Verfügbare Storages:"
     pvesm status 2>/dev/null | sed 's/^/    /' >&2 || true
     die "Bitte Storage explizit angeben: --storage <name>"
   fi
-  echo "$name"
+
+  # Interaktive Auswahl nur bei Terminal (Eingabe von /dev/tty, da stdin
+  # bei `bash -c "$(wget ...)"` der Script-Strom sein kann).
+  if [ -t 0 ] && [ -r /dev/tty ]; then
+    local entries=() names=() types=() frees=()
+    local line n t a
+    while IFS='|' read -r n t a; do
+      [ -n "$n" ] || continue
+      names+=("$n"); types+=("$t"); frees+=("$a")
+    done < <(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && ($2=="lvmthin"||$2=="thin"||$2=="dir"||$2=="lvm"||$2=="zfs"||$2=="btrfs") {print $1"|"$2"|"$6}')
+    if (( ${#names[@]} > 1 )); then
+      echo
+      msg_info "Verfügbare Storages für den Container (Rootfs: ${CT_ROOTFS} GB):"
+      local i free_gb warn
+      for i in "${!names[@]}"; do
+        free_gb=$(( frees[i] / 1048576 ))
+        warn=""
+        [ "$free_gb" -lt "$CT_ROOTFS" ] && warn=" ⚠ zu wenig Platz!"
+        if [ "${names[i]}" = "$recommended" ]; then
+          printf "  %d) %-16s (%-8s) ★ empfohlen   %sG frei%s\n" $((i+1)) "${names[i]}" "${types[i]}" "$free_gb" "$warn"
+        else
+          printf "  %d) %-16s (%-8s)                  %sG frei%s\n" $((i+1)) "${names[i]}" "${types[i]}" "$free_gb" "$warn"
+        fi
+      done
+      local def_idx=1 choice tries=0
+      for i in "${!names[@]}"; do [ "${names[i]}" = "$recommended" ] && def_idx=$((i+1)); done
+      while (( tries < 3 )); do
+        tries=$((tries+1))
+        read -r -p "Auswahl [1-${#names[@]}] (Enter = $def_idx, Standard '$recommended'): " choice < /dev/tty || choice=""
+        if [ -z "$choice" ]; then
+          echo "$recommended"; return
+        fi
+        # Zahl?
+        if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#names[@]} )); then
+          echo "${names[choice-1]}"; return
+        fi
+        # Name direkt?
+        for i in "${!names[@]}"; do
+          if [ "${names[i]}" = "$choice" ]; then echo "$choice"; return; fi
+        done
+        msg_warn "'$choice' ist keine gültige Auswahl – bitte Nummer oder Name eingeben."
+      done
+      msg_warn "Keine gültige Auswahl – nutze Empfehlung '$recommended'."
+    elif (( ${#names[@]} == 1 )); then
+      # Nur ein Storage: kurz anzeigen, ohne Prompt
+      free_gb=$(( frees[0] / 1048576 ))
+      msg_info "Storage: ${names[0]} (${types[0]}, ${free_gb}G frei)"
+    fi
+  fi
+  echo "$recommended"
 }
 
 pick_template() {
