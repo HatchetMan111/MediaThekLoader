@@ -90,8 +90,10 @@ systemctl enable mediathekloader.service >/dev/null 2>&1 || true
 # ist `--now` ein No-op und der alte Prozess mit altem Code bleibt im Speicher.
 systemctl restart mediathekloader.service >/dev/null 2>&1 || true
 
-# Kino-Import Script + Timer installieren (optional – darf Install nicht killen)
-msg_info "Kino-Import (mediathek.kino.de) einrichten"
+# Kino-Import Script + Timer installieren (OPT-IN: wird NICHT automatisch gestartet,
+# damit keine Downloads ohne Klick des Users passieren. Aktivierung manuell:
+#   systemctl enable --now import_kino_de.timer)
+msg_info "Kino-Import (mediathek.kino.de) Dateien bereitstellen (opt-in)"
 mkdir -p "$APP_DIR/scripts"
 # Dateien kommen aus dem Tarball (/root/mediathekloader-src), nicht aus $APP_DIR
 if [ -f /root/mediathekloader-src/scripts/import_kino_de.py ]; then
@@ -99,9 +101,7 @@ if [ -f /root/mediathekloader-src/scripts/import_kino_de.py ]; then
   cp /root/mediathekloader-src/scripts/import_kino_de.service /etc/systemd/system/ || true
   cp /root/mediathekloader-src/scripts/import_kino_de.timer /etc/systemd/system/ || true
   systemctl daemon-reload || true
-  systemctl enable --now import_kino_de.timer >/dev/null 2>&1 || true
-  # Einmalig sofort laufen lassen (im Hintergrund)
-  systemctl start import_kino_de.service >/dev/null 2>&1 || true
+  # Bewusst NICHT starten/aktivieren – der User entscheidet selbst (s. README).
 fi
 
 msg_info "Warte auf API"
