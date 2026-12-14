@@ -77,7 +77,9 @@ fi
 
 msg_info() { echo "${C_INFO}ℹ${C_RESET} $*"; }
 msg_ok()   { echo "${C_OK}✓${C_RESET} $*"; }
-msg_warn() { echo "${C_WARN}!${C_RESET} $*"; }
+# Warnungen/Fehler IMMER auf stderr – sonst verschmutzen sie $(...)-Captures
+# (z. B. existing="$(find_ct_by_hostname)" / storage="$(pick_storage)").
+msg_warn() { echo "${C_WARN}!${C_RESET} $*" >&2; }
 msg_error(){ echo "${C_ERR}✗${C_RESET} $*" >&2; }
 die()      { msg_error "$*"; exit 1; }
 
@@ -236,17 +238,19 @@ pick_storage() {
       names+=("$n"); types+=("$t"); frees+=("$a")
     done < <(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && ($2=="lvmthin"||$2=="thin"||$2=="dir"||$2=="lvm"||$2=="zfs"||$2=="btrfs") {print $1"|"$2"|"$6}')
     if (( ${#names[@]} > 1 )); then
-      echo
-      msg_info "Verfügbare Storages für den Container (Rootfs: ${CT_ROOTFS} GB):"
+      # ALLE Anzeige-Ausgaben auf stderr – stdout wird vom Aufrufer per
+      # $(pick_storage) eingefangen, nur der gewählte Name darf dort landen!
+      echo >&2
+      msg_info "Verfügbare Storages für den Container (Rootfs: ${CT_ROOTFS} GB):" >&2
       local i free_gb warn
       for i in "${!names[@]}"; do
         free_gb=$(( frees[i] / 1048576 ))
         warn=""
         [ "$free_gb" -lt "$CT_ROOTFS" ] && warn=" ⚠ zu wenig Platz!"
         if [ "${names[i]}" = "$recommended" ]; then
-          printf "  %d) %-16s (%-8s) ★ empfohlen   %sG frei%s\n" $((i+1)) "${names[i]}" "${types[i]}" "$free_gb" "$warn"
+          printf "  %d) %-16s (%-8s) ★ empfohlen   %sG frei%s\n" $((i+1)) "${names[i]}" "${types[i]}" "$free_gb" "$warn" >&2
         else
-          printf "  %d) %-16s (%-8s)                  %sG frei%s\n" $((i+1)) "${names[i]}" "${types[i]}" "$free_gb" "$warn"
+          printf "  %d) %-16s (%-8s)                  %sG frei%s\n" $((i+1)) "${names[i]}" "${types[i]}" "$free_gb" "$warn" >&2
         fi
       done
       local def_idx=1 choice tries=0
@@ -271,7 +275,7 @@ pick_storage() {
     elif (( ${#names[@]} == 1 )); then
       # Nur ein Storage: kurz anzeigen, ohne Prompt
       free_gb=$(( frees[0] / 1048576 ))
-      msg_info "Storage: ${names[0]} (${types[0]}, ${free_gb}G frei)"
+      msg_info "Storage: ${names[0]} (${types[0]}, ${free_gb}G frei)" >&2
     fi
   fi
   echo "$recommended"
