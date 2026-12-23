@@ -1,5 +1,7 @@
 # 🎬 MediathekLoader — Proxmox-VE-Installer
 
+> **English:** Local downloader for the German public broadcasters' media libraries (ARD, ZDF, Arte, 3sat, KiKa) — search or paste a URL and download episodes via yt-dlp + ffmpeg on a Proxmox LXC, with a web UI.
+
 Lokaler Downloader für die öffentliche Mediathek (ARD, ZDF, Arte, 3sat, KiKa …).
 Mediathek durchsuchen **oder** direkte URL einfügen, dann Film für Film / Folge
 für Folge herunterladen — per **yt-dlp + ffmpeg**, vollständig lokal auf dem LXC.
@@ -179,3 +181,7 @@ Prüft DB, Config-Layer und API-Routen ohne Netz und ohne echten Download.
 ## 📄 Lizenz
 
 MIT — siehe [LICENSE](LICENSE).
+
+---
+
+**Weitere Projekte:** [Self-Hosted on Proxmox – Index](https://github.com/HatchetMan111/selfhosted-on-proxmox)
