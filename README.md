@@ -2,6 +2,10 @@
 
 > **English:** Local downloader for the German public broadcasters' media libraries (ARD, ZDF, Arte, 3sat, KiKa) — search or paste a URL and download episodes via yt-dlp + ffmpeg on a Proxmox LXC, with a web UI.
 
+<p align="center">
+  <img src="docs/media/preview.png" alt="MediaThekLoader preview: web UI with curated movies and shows" width="860">
+</p>
+
 Lokaler Downloader für die öffentliche Mediathek (ARD, ZDF, Arte, 3sat, KiKa …).
 Mediathek durchsuchen **oder** direkte URL einfügen, dann Film für Film / Folge
 für Folge herunterladen — per **yt-dlp + ffmpeg**, vollständig lokal auf dem LXC.
