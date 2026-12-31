@@ -292,6 +292,12 @@ class Database:
             cur = con.execute(f"DELETE FROM jobs WHERE status IN ({ph})", statuses)
             return cur.rowcount
 
+    def get_settings(self) -> list[tuple[str, str]]:
+        """Alle Einstellungen als (key, value)-Paare – threadsicher unter Lock."""
+        with self._lock:
+            rows = self.conn.execute("SELECT key, value FROM settings").fetchall()
+        return [(r["key"], r["value"]) for r in rows]
+
     def stats(self) -> dict[str, Any]:
         with self._lock:
             rows = self.conn.execute(

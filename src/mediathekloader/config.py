@@ -285,14 +285,15 @@ def load(db=None, env: dict[str, str] | None = None) -> dict[str, Any]:
 
     if db is not None:
         try:
-            rows = db.conn.execute("SELECT key, value FROM settings").fetchall()
+            # Über die DB-Methode (Lock) lesen – direkte conn-Zugriffe aus
+            # mehreren Threads korrumpieren sonst Cursor/Row-Factory.
+            pairs = db.get_settings() if hasattr(db, "get_settings") else []
         except Exception as exc:  # noqa: BLE001 – Tabelle kann vor v1 fehlen
             log.debug("settings nicht lesbar: %s", exc)
-            rows = []
-        for row in rows:
-            key = row["key"]
+            pairs = []
+        for key, value in pairs:
             if key in DEFAULTS:
-                result[key] = _coerce(key, row["value"])
+                result[key] = _coerce(key, value)
 
     # Plausibilität: nie 0 parallele Worker (und nie unbegrenzt viele)
     result["max_parallel"] = _clamp_int("max_parallel", int(result["max_parallel"]))

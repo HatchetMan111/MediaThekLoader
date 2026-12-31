@@ -60,6 +60,39 @@ def test_config_layers():
         print("✓ config layers")
 
 
+def test_concurrent_db_reads():
+    from concurrent.futures import ThreadPoolExecutor
+
+    with tempfile.TemporaryDirectory() as d:
+        db = Database(os.path.join(d, "t.db"))
+        config_mod.save(db, {"max_parallel": 3, "tmdb_api_key": "secret123456"})
+        errors = []
+
+        def reader():
+            try:
+                for _ in range(100):
+                    cfg = config_mod.load(db, env={})
+                    assert cfg["max_parallel"] in (2, 3)
+                    db.list_jobs()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        def writer():
+            try:
+                for i in range(100):
+                    db.add_job(f"J{i}", f"http://example/{i}")
+                    config_mod.save(db, {"retries": i % 5})
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            futures = [ex.submit(reader) for _ in range(6)] + [ex.submit(writer)]
+            for f in futures:
+                f.result()
+        assert not errors, errors[:3]
+        print("✓ concurrent db reads")
+
+
 def test_config_validation_and_secrets():
     with tempfile.TemporaryDirectory() as d:
         db = Database(os.path.join(d, "t.db"))
@@ -359,6 +392,7 @@ def test_purge_files():
 if __name__ == "__main__":
     test_db_roundtrip()
     test_config_layers()
+    test_concurrent_db_reads()
     test_config_validation_and_secrets()
     test_api_routes()
     test_pwa_routes()
