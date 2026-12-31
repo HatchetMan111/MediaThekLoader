@@ -1,11 +1,12 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// Relative Basis, damit das Frontend unter beliebigen Pfaden im LXC liegt.
-// Dev-Proxy zeigt auf die FastAPI, damit `npm run dev` gegen echte Daten läuft.
+// Absolute Basis ("/"): die App wird vom FastAPI-Backend unter "/" ausgeliefert
+// und als PWA vom Root-Scope des Service Workers bedient. Dev-Proxy zeigt auf
+// die FastAPI, damit `npm run dev` gegen echte Daten läuft.
 export default defineConfig({
   plugins: [react()],
-  base: "./",
+  base: "/",
   build: {
     outDir: "dist",
     emptyOutDir: true,

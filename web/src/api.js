@@ -1,19 +1,50 @@
 // Schlanker API-Client für MediathekLoader. Alle Rufe gehen gegen /api/*,
 // im Dev-Modus per Vite-Proxy auf die FastAPI.
+
+const DEFAULT_TIMEOUT_MS = 15000;
+
+class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
 async function req(path, opts = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...opts,
-  });
+  const { timeout = DEFAULT_TIMEOUT_MS, ...fetchOpts } = opts;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  let res;
+  try {
+    res = await fetch(path, {
+      signal: controller.signal,
+      ...fetchOpts,
+      headers: {
+        ...(fetchOpts.body ? { "Content-Type": "application/json" } : {}),
+        ...(fetchOpts.headers || {}),
+      },
+    });
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new ApiError("Zeitüberschreitung – der Server antwortet nicht.", 0);
+    }
+    throw new ApiError("Server nicht erreichbar – läuft die App und ist das Netz da?", 0);
+  } finally {
+    clearTimeout(timer);
+  }
+
   let body = null;
   try {
-    body = await res.json();
+    const text = await res.text();
+    body = text ? JSON.parse(text) : null;
   } catch {
     body = null;
   }
   if (!res.ok) {
     const detail = body && body.detail ? body.detail : `HTTP ${res.status}`;
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    const message = typeof detail === "string" ? detail : JSON.stringify(detail);
+    throw new ApiError(message, res.status);
   }
   return body;
 }
@@ -25,7 +56,7 @@ export const api = {
   saveConfig: (values) =>
     req("/api/config", { method: "POST", body: JSON.stringify(values) }),
   search: (query) =>
-    req("/api/search", { method: "POST", body: JSON.stringify({ query }) }),
+    req("/api/search", { method: "POST", body: JSON.stringify({ query }), timeout: 35000 }),
   addJobs: (payload) =>
     req("/api/jobs", { method: "POST", body: JSON.stringify(payload) }),
   listJobs: (status) =>
@@ -51,8 +82,9 @@ export const api = {
   addWatch: (query) =>
     req("/api/watch", { method: "POST", body: JSON.stringify({ query }) }),
   deleteWatch: (id) => req(`/api/watch/${id}`, { method: "DELETE" }),
-  runWatch: () => req("/api/watch/run", { method: "POST" }),
+  runWatch: () => req("/api/watch/run", { method: "POST", timeout: 30000 }),
   // Top Aktuell (mediathekkino.de)
-  getTop: (sort = "new", limit = 120) =>
-    req(`/api/top?sort=${encodeURIComponent(sort)}&limit=${limit}`),
+  getTop: (sort = "new", limit = 120, refresh = false) =>
+    req(`/api/top?sort=${encodeURIComponent(sort)}&limit=${limit}${refresh ? "&refresh=true" : ""}`,
+        { timeout: 40000 }),
 };

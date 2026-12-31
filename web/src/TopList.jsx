@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useRef, useState, useMemo } from "react";
 import { api } from "./api.js";
 
 function fmtRuntime(min) {
@@ -18,9 +18,19 @@ function fmtVotes(n) {
 function expiryBadge(days) {
   if (days === null || days === undefined) return null;
   if (days < 0) return { cls: "gone", text: "abgelaufen" };
+  if (days === 0) return { cls: "soon", text: "⏰ läuft heute ab" };
+  if (days === 1) return { cls: "soon", text: "⏰ nur noch 1 Tag" };
   if (days <= 7) return { cls: "soon", text: `⏰ nur noch ${days} Tage` };
   if (days <= 14) return { cls: "warn", text: `⏰ ${days} Tage` };
   return null;
+}
+
+function untilText(offer) {
+  if (offer.days_left === null || offer.days_left === undefined) return "";
+  const dayWord = offer.days_left === 1 ? "Tag" : "Tagen";
+  const until = offer.until ? ` bis ${offer.until.split("-").reverse().join(".")}` : "";
+  if (offer.days_left === 0) return `läuft heute ab${until}`;
+  return `${until.trim()} (${offer.days_left} ${dayWord})`;
 }
 
 const SORTS = [
@@ -31,12 +41,14 @@ const SORTS = [
 ];
 
 // ── Top Aktuell ──────────────────────────────────────────────────────────────
-// Kuratierte Filme von mediathekkino.de. Klick auf ein Poster öffnet die
-// Detailseite mit allen Angeboten (Sender/Sprachspuren) zum Download.
+// Kuratierte Filme von mediathekkino.de. Klick auf Poster oder Details öffnet
+// die Detailansicht mit allen Angeboten (Sender/Sprachspuren) zum Download.
 export function TopList({ onCreated }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState(null);
+  const [loadErr, setLoadErr] = useState(null);
+  const [actionErr, setActionErr] = useState(null);
+  const [actionMsg, setActionMsg] = useState(null);
 
   // Filter-Zustand
   const [query, setQuery] = useState("");
@@ -47,29 +59,28 @@ export function TopList({ onCreated }) {
   const [onlySoon, setOnlySoon] = useState(false);
   const [sort, setSort] = useState("new");
   const [limit, setLimit] = useState(30); // schrittweis laden (Infinite Scroll)
-  const sentinelRef = React.useRef(null);
+  const sentinelRef = useRef(null);
 
-  // Detailseite
+  // Detailansicht
   const [selected, setSelected] = useState(null); // item
   const [addingKey, setAddingKey] = useState(null);
   const [addedKeys, setAddedKeys] = useState({});
+  const [aboAdded, setAboAdded] = useState({});
 
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      setLoading(true);
-      setErr(null);
-      try {
-        const r = await api.getTop("new", 500);
-        if (alive) setItems(r.items || []);
-      } catch (e) {
-        if (alive) setErr(e.message);
-      } finally {
-        if (alive) setLoading(false);
-      }
-    })();
-    return () => { alive = false; };
-  }, []);
+  async function load(force = false) {
+    setLoading(true);
+    setLoadErr(null);
+    try {
+      const r = await api.getTop("new", 500, force);
+      setItems(r.items || []);
+    } catch (e) {
+      setLoadErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(false); }, []);
 
   // Verfügbare Filter-Werte aus den Daten ableiten
   const genres = useMemo(() => {
@@ -85,9 +96,9 @@ export function TopList({ onCreated }) {
   }, [items]);
 
   const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
     let out = items.filter((it) => {
-      if (query) {
-        const q = query.toLowerCase();
+      if (q) {
         const hay = `${it.title} ${it.original_title || ""} ${(it.genres || []).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -113,24 +124,31 @@ export function TopList({ onCreated }) {
   // Bei Filter-/Sortwechsel von vorn laden
   useEffect(() => { setLimit(30); }, [query, genre, channel, minRating, fskMax, onlySoon, sort]);
 
-  // Auto-Load beim Scrollen (Sentinel am Listenende); Button als Fallback,
-  // falls IntersectionObserver in der Webview nicht feuert.
+  // Auto-Load beim Scrollen (Sentinel am Listenende); Button als Fallback.
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el || !hasMore) return;
+    if (!el || !hasMore) return undefined;
     const io = new IntersectionObserver(
-      (es) => { if (es.some((e) => e.isIntersecting)) loadMore(); },
+      (es) => { if (es.some((e) => e.isIntersecting)) setLimit((l) => l + 30); },
       { rootMargin: "600px" }
     );
     io.observe(el);
     return () => io.disconnect();
   }, [hasMore, visible.length]);
 
+  const resetFilters = () => {
+    setQuery(""); setGenre(""); setChannel(""); setMinRating(0);
+    setFskMax(18); setOnlySoon(false); setSort("new");
+  };
+
   async function addOffer(it, offer, video, key) {
+    if (addingKey || addedKeys[key]) return;
     setAddingKey(key);
+    setActionErr(null);
+    setActionMsg(null);
     try {
       const title = `${it.title}${it.year ? ` (${it.year})` : ""}${video?.label && video.label !== "Deutsch" ? ` · ${video.label}` : ""}`;
-      await api.addJobs({
+      const res = await api.addJobs({
         urls: [{
           url: video?.url || offer.url,
           title,
@@ -140,20 +158,27 @@ export function TopList({ onCreated }) {
         }],
       });
       setAddedKeys((a) => ({ ...a, [key]: true }));
-      onCreated?.();
+      onCreated?.(res);
     } catch (e) {
-      setErr(e.message);
+      setActionErr(e.message);
     } finally {
       setAddingKey(null);
     }
   }
 
   async function addAbo(it) {
+    const key = it.tmdb_id || it.title;
+    if (aboAdded[key]) return;
+    setActionErr(null);
+    setActionMsg(null);
     try {
-      await api.addWatch(it.title);
-      onCreated?.();
+      const res = await api.addWatch(it.title);
+      setAboAdded((a) => ({ ...a, [key]: true }));
+      setActionMsg(res?.existing
+        ? `Abo für „${it.title}“ bestand bereits.`
+        : `Abo für „${it.title}“ angelegt – neue Mediathek-Funde werden automatisch eingereiht.`);
     } catch (e) {
-      setErr(e.message);
+      setActionErr(e.message);
     }
   }
 
@@ -161,74 +186,114 @@ export function TopList({ onCreated }) {
     <div className="panel fill">
       <div className="listhead">
         <h2>Top Aktuell ({filtered.length})</h2>
+        <button type="button" className="btn tiny" disabled={loading} onClick={() => load(true)}>
+          {loading ? "Lade …" : "Aktualisieren"}
+        </button>
       </div>
       <p className="muted small">
         Sehenswerte Spielfilme aus ARD, ZDF, ARTE &amp; Co. — kuratiert von
-        mediathekkino.de. Poster anklicken für Details &amp; alle Angebote.
+        mediathekkino.de. Poster oder „Details“ anklicken für alle Angebote.
       </p>
 
       {/* ── Filterleiste ── */}
       <div className="filtersbar">
-        <input type="text" placeholder="🔍 Titel oder Genre suchen …"
-               value={query} onChange={(e) => { setQuery(e.target.value) }} />
-        <select value={channel} onChange={(e) => { setChannel(e.target.value) }}>
+        <label className="filterField">
+          <span className="fLabel">Suche</span>
+          <input type="search" placeholder="Titel oder Genre …" value={query}
+                 onChange={(e) => setQuery(e.target.value)} />
+        </label>
+        <select value={channel} aria-label="Sender filtern"
+                onChange={(e) => setChannel(e.target.value)}>
           <option value="">Alle Sender</option>
           {channels.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
-        <select value={minRating} onChange={(e) => { setMinRating(Number(e.target.value)) }}>
+        <select value={minRating} aria-label="Mindestbewertung"
+                onChange={(e) => setMinRating(Number(e.target.value))}>
           <option value={0}>Alle Bewertungen</option>
           <option value={6}>IMDb ≥ 6,0</option>
           <option value={7}>IMDb ≥ 7,0</option>
           <option value={7.5}>IMDb ≥ 7,5</option>
           <option value={8}>IMDb ≥ 8,0</option>
         </select>
-        <select value={fskMax} onChange={(e) => { setFskMax(Number(e.target.value)) }}>
+        <select value={fskMax} aria-label="Altersfreigabe"
+                onChange={(e) => setFskMax(Number(e.target.value))}>
           <option value={18}>FSK egal</option>
           <option value={0}>FSK 0</option>
           <option value={6}>max FSK 6</option>
           <option value={12}>max FSK 12</option>
           <option value={16}>max FSK 16</option>
         </select>
-        <select value={sort} onChange={(e) => setSort(e.target.value)}>
+        <select value={sort} aria-label="Sortierung"
+                onChange={(e) => setSort(e.target.value)}>
           {SORTS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
         </select>
         <label className="soonToggle">
           <input type="checkbox" checked={onlySoon}
-                 onChange={(e) => { setOnlySoon(e.target.checked) }} />
+                 onChange={(e) => setOnlySoon(e.target.checked)} />
           Nur bald ablaufend (≤14 Tage)
         </label>
       </div>
 
-      <div className="genrochips">
-        <button className={genre === "" ? "chip active" : "chip"}
-                onClick={() => { setGenre("") }}>Alle Genres</button>
+      <div className="genrochips" role="group" aria-label="Genre filtern">
+        <button type="button" className={genre === "" ? "chip active" : "chip"}
+                aria-pressed={genre === ""}
+                onClick={() => setGenre("")}>Alle Genres</button>
         {genres.slice(0, 14).map((g) => (
-          <button key={g} className={genre === g ? "chip active" : "chip"}
-                  onClick={() => { setGenre(genre === g ? "" : g) }}>{g}</button>
+          <button key={g} type="button"
+                  className={genre === g ? "chip active" : "chip"}
+                  aria-pressed={genre === g}
+                  onClick={() => setGenre(genre === g ? "" : g)}>{g}</button>
         ))}
       </div>
 
-      {err && <p className="warn">{err}</p>}
-      {loading && <p className="muted">Lade aktuelle Filme …</p>}
-      {!loading && filtered.length === 0 && (
-        <p className="muted">Keine Filme für diese Filter. Bitte Filter anpassen.</p>
+      {actionErr && <p className="warn" role="alert">Aktion fehlgeschlagen: {actionErr}</p>}
+      {actionMsg && <p className="okmsg" role="status">{actionMsg}</p>}
+
+      {loading && items.length === 0 && (
+        <div className="loading-block" aria-label="Lade Filme">
+          <div className="skeleton" />
+          <div className="skeleton" />
+          <div className="skeleton" />
+        </div>
+      )}
+      {loadErr && (
+        <div className="warnbox" role="alert">
+          <p>Top-Liste nicht ladbar: {loadErr}</p>
+          <button type="button" className="btn tiny" onClick={() => load(true)}>Erneut versuchen</button>
+        </div>
+      )}
+      {!loading && !loadErr && filtered.length === 0 && (
+        <div className="empty">
+          <p className="emptyTitle">Keine Filme für diese Filter</p>
+          <p className="muted">Filter anpassen oder zurücksetzen.</p>
+          <button type="button" className="btn tiny" onClick={resetFilters}>Filter zurücksetzen</button>
+        </div>
       )}
 
       <div className="topgrid">
         {visible.map((it, i) => {
           const offer = it.offers?.[0];
           const exp = expiryBadge(it.days_left);
+          const cardKey = `c${it.tmdb_id || i}`;
+          const added = !!addedKeys[cardKey];
           return (
-            <div className="topcard clickable" key={it.tmdb_id || i} onClick={() => setSelected(it)}>
-              {it.poster_url ? (
-                <img src={it.poster_url} alt="" loading="lazy" />
-              ) : (
-                <div className="noimg">🎬</div>
-              )}
+            <div className="topcard" key={it.tmdb_id || i}>
+              <button type="button" className="posterBtn"
+                      aria-label={`Details zu ${it.title}${it.year ? ` (${it.year})` : ""} öffnen`}
+                      onClick={() => setSelected(it)}>
+                {it.poster_url ? (
+                  <img src={it.poster_url} alt="" loading="lazy" decoding="async"
+                       referrerPolicy="no-referrer" />
+                ) : (
+                  <div className="noimg" aria-hidden="true">🎬</div>
+                )}
+              </button>
               <div className="topbody">
-                <span className="ttitle" title={it.title}>
-                  {it.title}{it.year ? ` (${it.year})` : ""}
-                </span>
+                <button type="button" className="ttitleBtn" onClick={() => setSelected(it)}>
+                  <span className="ttitle" title={it.title}>
+                    {it.title}{it.year ? ` (${it.year})` : ""}
+                  </span>
+                </button>
                 <span className="tmeta">
                   {it.genres?.slice(0, 2).join(" · ")}
                   {it.runtime ? ` · ${fmtRuntime(it.runtime)}` : ""}
@@ -244,13 +309,15 @@ export function TopList({ onCreated }) {
                   {exp && <span className={`tag exp ${exp.cls}`}>{exp.text}</span>}
                 </span>
                 <span className="toverview">{it.overview}</span>
-                <span className="tactions" onClick={(e) => e.stopPropagation()}>
-                  <button className="btn tiny primary"
-                          disabled={!offer?.url}
-                          onClick={() => addOffer(it, offer, null, `c${it.tmdb_id || i}`)}>
-                    {addedKeys[`c${it.tmdb_id || i}`] ? "✓ In Queue" : "⭳ Laden"}
+                <span className="tactions">
+                  <button type="button" className="btn tiny primary"
+                          disabled={!offer?.url || addingKey === cardKey || added}
+                          aria-label={`${it.title} zur Warteschlange hinzufügen`}
+                          onClick={() => addOffer(it, offer, null, cardKey)}>
+                    {addingKey === cardKey ? "…" : added ? "✓ In Queue" : "⭳ Laden"}
                   </button>
-                  <span className="detailhint">Details ›</span>
+                  <button type="button" className="btn tiny ghost detailsBtn"
+                          onClick={() => setSelected(it)}>Details ›</button>
                 </span>
               </div>
             </div>
@@ -260,7 +327,7 @@ export function TopList({ onCreated }) {
 
       <div ref={sentinelRef} style={{ height: 1 }} />
       {hasMore && (
-        <button className="btn" onClick={loadMore}>
+        <button type="button" className="btn" onClick={loadMore}>
           Mehr laden ({visible.length} von {filtered.length})
         </button>
       )}
@@ -276,26 +343,75 @@ export function TopList({ onCreated }) {
           onAbo={addAbo}
           addingKey={addingKey}
           addedKeys={addedKeys}
+          aboAdded={aboAdded}
+          actionErr={actionErr}
+          actionMsg={actionMsg}
         />
       )}
     </div>
   );
 }
 
-// ── Detailseite (Modal) ──────────────────────────────────────────────────────
-function FilmDetail({ film, onClose, onAdd, onAbo, addingKey, addedKeys }) {
+// ── Detailansicht (Modal) ────────────────────────────────────────────────────
+function FilmDetail({ film, onClose, onAdd, onAbo, addingKey, addedKeys, aboAdded, actionErr, actionMsg }) {
   const exp = expiryBadge(film.days_left);
+  const dialogRef = useRef(null);
+  const closeRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const filmKey = film.tmdb_id || film.title;
+
+  useEffect(() => {
+    const previous = document.activeElement;
+    closeRef.current?.focus();
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        onCloseRef.current?.();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusable = dialogRef.current.querySelectorAll(
+          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (previous && typeof previous.focus === "function") previous.focus();
+    };
+  }, []);
+
   return (
     <div className="modalOverlay" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <button className="modalClose" onClick={onClose}>×</button>
+      <div className="modal" role="dialog" aria-modal="true"
+           aria-labelledby="film-detail-title" ref={dialogRef}
+           onClick={(e) => e.stopPropagation()}>
+        <button type="button" className="modalClose" aria-label="Detailansicht schließen"
+                ref={closeRef} onClick={onClose}>×</button>
 
-        {film.backdrop_url && <img className="backdrop" src={film.backdrop_url} alt="" />}
+        {film.backdrop_url && (
+          <img className="backdrop" src={film.backdrop_url} alt="" loading="lazy"
+               referrerPolicy="no-referrer" />
+        )}
 
         <div className="detailHead">
-          {film.poster_url && <img className="detailPoster" src={film.poster_url} alt="" />}
+          {film.poster_url && (
+            <img className="detailPoster" src={film.poster_url} alt=""
+                 referrerPolicy="no-referrer" />
+          )}
           <div className="detailTitle">
-            <h3>{film.title}{film.year ? ` (${film.year})` : ""}</h3>
+            <h3 id="film-detail-title">{film.title}{film.year ? ` (${film.year})` : ""}</h3>
             {film.original_title && film.original_title !== film.title && (
               <p className="muted small">Original: {film.original_title}</p>
             )}
@@ -329,18 +445,19 @@ function FilmDetail({ film, onClose, onAdd, onAbo, addingKey, addedKeys }) {
                 )}
                 {offer.days_left !== null && offer.days_left !== undefined && (
                   <span className={`tag exp ${offer.days_left <= 7 ? "soon" : offer.days_left <= 14 ? "warn" : ""}`}>
-                    bis {offer.until ? offer.until.split("-").reverse().join(".") : ""} ({offer.days_left} Tage)
+                    {untilText(offer)}
                   </span>
                 )}
               </div>
               <div className="offerBtns">
                 {(offer.videos || [{ url: offer.url, label: offer.label }]).map((v, vi) => {
                   const key = `${film.tmdb_id}-${oi}-${vi}`;
+                  const added = !!addedKeys[key];
                   return (
-                    <button key={vi} className="btn primary"
-                            disabled={addingKey === key}
+                    <button key={vi} type="button" className="btn primary"
+                            disabled={addingKey === key || added}
                             onClick={() => onAdd(film, offer, v, key)}>
-                      {addingKey === key ? "…" : addedKeys[key] ? "✓ In Queue" : `⭳ ${v.label} laden`}
+                      {addingKey === key ? "…" : added ? "✓ In Queue" : `⭳ ${v.label} laden`}
                     </button>
                   );
                 })}
@@ -350,9 +467,17 @@ function FilmDetail({ film, onClose, onAdd, onAbo, addingKey, addedKeys }) {
         </div>
 
         <div className="detailFoot">
-          <button className="btn" onClick={() => onAbo(film)}>＋ Als Abo speichern</button>
-          <span className="muted small">Abo = neue Folgen dieses Titels automatisch laden</span>
+          <button type="button" className="btn"
+                  disabled={!!aboAdded[filmKey]}
+                  onClick={() => onAbo(film)}>
+            {aboAdded[filmKey] ? "✓ Abo angelegt" : "＋ Titel abonnieren"}
+          </button>
+          <span className="muted small">
+            Abo = neue Mediathek-Funde mit diesem Titel automatisch einreihen.
+          </span>
         </div>
+        {actionMsg && <p className="okmsg detailMsg" role="status">{actionMsg}</p>}
+        {actionErr && <p className="warn detailMsg" role="alert">{actionErr}</p>}
       </div>
     </div>
   );

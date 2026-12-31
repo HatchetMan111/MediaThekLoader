@@ -1,24 +1,20 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { api } from "./api.js";
+import { fmtBytes } from "./format.js";
 
 const PAGE_SIZE = 24;
 
-function fmtBytes(b) {
-  if (!b) return "";
-  const u = ["B", "KB", "MB", "GB"];
-  let i = 0, v = b;
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${u[i]}`;
-}
-
-// ── Top-Vorschauliste: Poster-Galerie der fertigen Downloads ─────────────────
+// ── Vorschauliste: Poster-Galerie der fertigen Downloads ─────────────────────
 export function Gallery({ jobs, loading, onChanged }) {
-  const done = jobs.filter((j) => j.status === "done");
+  const done = useMemo(() => jobs.filter((j) => j.status === "done"), [jobs]);
   const [page, setPage] = useState(0);
+  const [err, setErr] = useState(null);
+  const [confirmId, setConfirmId] = useState(null);
+  const [busyId, setBusyId] = useState(null);
 
   // Seite zurücksetzen, wenn sich die Anzahl ändert (z. B. nach Löschen)
-  const prevCountRef = React.useRef(done.length);
-  React.useEffect(() => {
+  const prevCountRef = useRef(done.length);
+  useEffect(() => {
     if (done.length !== prevCountRef.current) {
       setPage(0);
       prevCountRef.current = done.length;
@@ -32,14 +28,37 @@ export function Gallery({ jobs, loading, onChanged }) {
 
   const hasMore = (page + 1) * PAGE_SIZE < done.length;
 
+  async function remove(id) {
+    setErr(null);
+    setBusyId(id);
+    try {
+      await api.deleteJob(id);
+      setConfirmId(null);
+      onChanged();
+    } catch (e) {
+      setErr(`Löschen fehlgeschlagen: ${e.message}`);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   return (
     <div className="panel fill">
       <div className="listhead">
         <h2>Vorschauliste ({done.length})</h2>
       </div>
-      {loading && <p className="muted">Lade …</p>}
+      {err && <p className="warn" role="alert">{err}</p>}
+      {loading && done.length === 0 && (
+        <div className="loading-block" aria-label="Lade Vorschauliste">
+          <div className="skeleton" />
+          <div className="skeleton" />
+        </div>
+      )}
       {!loading && done.length === 0 && (
-        <p className="muted">Noch keine fertigen Downloads. Starte einen Download.</p>
+        <div className="empty">
+          <p className="emptyTitle">Noch keine fertigen Downloads</p>
+          <p className="muted">Starte im Tab „Downloads“ einen Download – fertige Titel erscheinen hier mit Poster.</p>
+        </div>
       )}
       <div className="gallery">
         {visible.map((j) => (
@@ -47,7 +66,7 @@ export function Gallery({ jobs, loading, onChanged }) {
             {j.poster_path ? (
               <img src={api.posterUrl(j.id)} alt="" loading="lazy" />
             ) : (
-              <div className="noimg">🎬</div>
+              <div className="noimg" aria-hidden="true">🎬</div>
             )}
             <div className="cardbody">
               <span className="ctitle" title={j.title}>{j.title}</span>
@@ -55,27 +74,38 @@ export function Gallery({ jobs, loading, onChanged }) {
                 {j.year ? `${j.year} · ` : ""}{fmtBytes(j.size_bytes)}
               </span>
               <div className="cactions">
-                <a className="btn tiny" href={api.fileUrl(j.id)} download>Herunterladen</a>
-                <button className="btn tiny danger" onClick={() => remove(j.id)}>🗑</button>
+                <a className="btn tiny" href={api.fileUrl(j.id)} download aria-label={`${j.title} herunterladen`}>
+                  Herunterladen
+                </a>
+                {confirmId === j.id ? (
+                  <span className="confirm-row" role="group" aria-label="Löschen bestätigen">
+                    <button type="button" className="btn tiny danger"
+                            disabled={busyId === j.id}
+                            onClick={() => remove(j.id)}>
+                      {busyId === j.id ? "…" : "Ja, löschen"}
+                    </button>
+                    <button type="button" className="btn tiny"
+                            onClick={() => setConfirmId(null)}>Nein</button>
+                  </span>
+                ) : (
+                  <button type="button" className="btn tiny danger"
+                          aria-label={`${j.title} löschen`}
+                          title="Datei und Eintrag löschen"
+                          onClick={() => setConfirmId(j.id)}>🗑</button>
+                )}
               </div>
+              {confirmId === j.id && (
+                <span className="confirm-hint">Datei und Eintrag werden von der Platte gelöscht.</span>
+              )}
             </div>
           </div>
         ))}
       </div>
       {hasMore && (
-        <button className="btn" onClick={() => setPage(p => p + 1)}>
+        <button type="button" className="btn" onClick={() => setPage((p) => p + 1)}>
           Mehr laden ({done.length - (page + 1) * PAGE_SIZE} weitere)
         </button>
       )}
     </div>
   );
-
-  async function remove(id) {
-    try {
-      await api.deleteJob(id);
-      onChanged();
-    } catch {
-      /* ignorieren */
-    }
-  }
 }
