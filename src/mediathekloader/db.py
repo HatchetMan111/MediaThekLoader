@@ -168,12 +168,12 @@ class Database:
         with self._lock:
             if status:
                 rows = self.conn.execute(
-                    "SELECT * FROM jobs WHERE status=? ORDER BY created_at DESC LIMIT ?",
+                    "SELECT * FROM jobs WHERE status=? ORDER BY created_at DESC, id DESC LIMIT ?",
                     (status, limit),
                 ).fetchall()
             else:
                 rows = self.conn.execute(
-                    "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+                    "SELECT * FROM jobs ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)
                 ).fetchall()
         return [dict(r) for r in rows]
 
@@ -194,6 +194,15 @@ class Database:
                 (query, now),
             )
             return int(cur.lastrowid)
+
+    def find_watch_by_query(self, query: str) -> dict[str, Any] | None:
+        """Bestehendes Abo mit gleichem Suchbegriff (case-insensitiv)."""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM watchlist WHERE lower(query)=lower(?) ORDER BY id ASC LIMIT 1",
+                (query,),
+            ).fetchone()
+        return dict(row) if row else None
 
     def list_watches(self) -> list[dict[str, Any]]:
         with self._lock:

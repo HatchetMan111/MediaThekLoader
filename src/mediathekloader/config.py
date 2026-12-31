@@ -11,6 +11,10 @@ Einmal in der Oberfläche gespeicherte Werte überstimmen also die Datei.
 
 Der Download-Worker liest pro Lauf neu, deshalb greifen Änderungen an Zieldatei
 und Parallelität ohne Neustart der API.
+
+`FIELD_META` ist die Single Source of Truth für Feldnamen, Labels, Hinweise,
+Typen und Grenzen – die API liefert sie an die UI aus, damit diese keine eigene
+Kopie pflegen muss.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "library_mode": "jellyfin",   # 'jellyfin' = <Titel> (<Jahr>)/… + poster.jpg + nfo
     "write_thumbnails": 1,        # Vorschaubild laden + poster.jpg ablegen
     "embed_metadata": 1,          # Titel/Poster in die MP4 einbetten
-    "series_detection": 1,        # Serien automatisch erkennen (Staffel/Staffel)
+    "series_detection": 1,        # Serien automatisch erkennen (Staffel/Episode)
     "series_format": "jellyfin",  # 'jellyfin' = Staffel XX/ SxxExx, 'flat' = alles flach
     "jellyfin_mount_path": "/media/mediathek",  # Pfad im Jellyfin-Container für Bind-Mount
     # Worker
@@ -49,98 +53,163 @@ DEFAULTS: dict[str, Any] = {
     "tvdb_pin": "",               # TVDb PIN (optional, für v4 API)
 }
 
-# Werte, die niemand zurückgeschrieben bekommt (hier aktuell keine).
-SECRET_KEYS: frozenset[str] = frozenset()
+# Schlüssel, die die API nur maskiert zurückgibt. Leer-Lassen beim Speichern
+# bedeutet „unverändert lassen“ – so kann die UI den Wert nicht versehentlich
+# mit dem Maskierungsstring überschreiben.
+SECRET_KEYS: frozenset[str] = frozenset({"tmdb_api_key", "tvdb_api_key", "tvdb_pin"})
 
 INT_KEYS = frozenset({"max_parallel", "retries", "search_limit", "search_age_days",
                       "min_free_mb", "watch_interval_min"})
 BOOL_KEYS = frozenset({"write_thumbnails", "embed_metadata", "paused", "series_detection"})
+ENUM_KEYS: dict[str, tuple[str, ...]] = {
+    "library_mode": ("jellyfin", "flat"),
+    "series_format": ("jellyfin", "flat"),
+    "poster_provider": ("auto", "tmdb", "tvdb", "mvweb"),
+}
 
-FIELD_META: dict[str, dict[str, str]] = {
+# Grenzen für Zahlenfelder (werden beim Laden und Speichern durchgesetzt).
+INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "max_parallel": (1, 8),
+    "retries": (0, 10),
+    "search_limit": (1, 500),
+    "search_age_days": (1, 3650),
+    "min_free_mb": (0, 10_000_000),
+    "watch_interval_min": (5, 10_080),
+}
+
+# Ein Metadateneintrag pro Feld: Label, Hinweis, Gruppe und Eingabetyp.
+FIELD_META: dict[str, dict[str, Any]] = {
     "download_dir": {
         "label": "Zielordner",
         "hint": "Absoluter Pfad im Container. Dateien landen hier und sind über die UI erneut herunterladbar.",
         "group": "Ablage",
+        "type": "text",
     },
     "library_mode": {
         "label": "Bibliotheks-Layout",
-        "hint": "'jellyfin' = pro Film ein Ordner <Titel> (<Jahr>) mit poster.jpg + nfo. 'flach' = alles in einen Ordner.",
+        "hint": "Jellyfin = pro Film ein Ordner <Titel> (<Jahr>) mit poster.jpg + nfo. Flach = alles in einen Ordner.",
         "group": "Ablage",
+        "type": "select",
+        "options": [["jellyfin", "Jellyfin (Ordner pro Film)"], ["flat", "Flach (ein Ordner)"]],
     },
     "jellyfin_mount_path": {
         "label": "Jellyfin Mount-Pfad",
         "hint": "Pfad IM Jellyfin-Container für den Bind-Mount (z. B. /media/mediathek). In Jellyfin als Medienordner eintragen.",
         "group": "Ablage",
+        "type": "text",
     },
     "write_thumbnails": {
         "label": "Vorschaubild laden",
-        "hint": "1 = poster.jpg neben der Datei ablegen (Jellyfin zeigt sie als Cover).",
+        "hint": "poster.jpg neben der Datei ablegen (Jellyfin zeigt sie als Cover).",
         "group": "Ablage",
+        "type": "bool",
     },
     "embed_metadata": {
         "label": "Metadaten einbetten",
-        "hint": "1 = Titel und Poster zusätzlich in die MP4 schreiben (für Player ohne nfo).",
+        "hint": "Titel und Poster zusätzlich in die MP4 schreiben (für Player ohne nfo).",
         "group": "Ablage",
+        "type": "bool",
     },
     "max_parallel": {
         "label": "Parallele Downloads",
-        "hint": "Wie viele Dateien gleichzeitig geladen werden (1–4).",
+        "hint": "Wie viele Dateien gleichzeitig geladen werden (1–8). Greift ohne Neustart.",
         "group": "Worker",
+        "type": "number",
+        "min": 1,
+        "max": 8,
     },
     "min_free_mb": {
         "label": "Platten-Wächter (MB frei)",
         "hint": "Unter diesem freien Speicher wird kein Download gestartet (verhindert volllaufende Platte). 0 = aus.",
         "group": "Worker",
+        "type": "number",
+        "min": 0,
+        "max": 10_000_000,
+    },
+    "paused": {
+        "label": "Warteschlange pausiert",
+        "hint": "1 = keine neuen Downloads (bereits laufende bleiben). Über den Pause-Button oben geht es schneller.",
+        "group": "Worker",
+        "type": "bool",
+    },
+    "watch_interval_min": {
+        "label": "Abo-Prüfintervall (Minuten)",
+        "hint": "Wie oft die Serien-Abos nach neuen Folgen suchen (5–10080).",
+        "group": "Worker",
+        "type": "number",
+        "min": 5,
+        "max": 10_080,
     },
     "format": {
         "label": "Qualität (yt-dlp -f)",
-        "hint": "'best' = beste verfügbare. Für die Mediathek meist 'best'.",
+        "hint": "'best' = beste verfügbare Qualität. Für die Mediathek meist 'best'.",
         "group": "Worker",
+        "type": "text",
     },
     "retries": {
         "label": "Wiederholungen",
-        "hint": "Wie oft ein fehlgeschlagener Download erneut versucht wird.",
+        "hint": "Wie oft ein fehlgeschlagener Download erneut versucht wird (0–10).",
         "group": "Worker",
+        "type": "number",
+        "min": 0,
+        "max": 10,
     },
     "search_limit": {
         "label": "Treffer pro Suche",
-        "hint": "Obergrenze der angezeigten Suchtreffer.",
+        "hint": "Obergrenze der angezeigten Suchtreffer (1–500).",
         "group": "Suche",
+        "type": "number",
+        "min": 1,
+        "max": 500,
     },
     "search_age_days": {
         "label": "Such-Zeitraum (Tage)",
-        "hint": "Wie weit zurück die Mediathek durchsucht wird.",
+        "hint": "Wie weit zurück die Mediathek durchsucht wird (1–3650).",
         "group": "Suche",
+        "type": "number",
+        "min": 1,
+        "max": 3650,
     },
     "series_detection": {
         "label": "Serien-Erkennung",
-        "hint": "1 = Serien automatisch erkennen (Staffel/Episode aus Titel), 0 = alles als Film behandeln.",
+        "hint": "Serien automatisch erkennen (Staffel/Episode aus Titel). Aus = alles als Film behandeln.",
         "group": "Serien",
+        "type": "bool",
     },
     "series_format": {
         "label": "Serien-Format",
-        "hint": "'jellyfin' = Staffel XX/ SxxExx, 'flat' = alle Dateien flach in einen Ordner.",
+        "hint": "Jellyfin = Staffel-Ordner (Staffel XX/SxxExx). Flach = alle Folgen direkt im Serienordner.",
         "group": "Serien",
+        "type": "select",
+        "options": [["jellyfin", "Jellyfin (Staffel-Ordner)"], ["flat", "Flach (im Serienordner)"]],
     },
     "poster_provider": {
         "label": "Poster-Quelle",
-        "hint": "'auto' = TMDb > TVDb > MVW, 'tmdb', 'tvdb', 'mvweb' = nur diese Quelle.",
+        "hint": "Auto = TMDb, dann TVDb, dann Mediathek-Thumbnail. Oder nur eine bestimmte Quelle.",
         "group": "Poster",
+        "type": "select",
+        "options": [["auto", "Automatisch"], ["tmdb", "TMDb"], ["tvdb", "TVDb"], ["mvweb", "Mediathek-Thumbnail"]],
     },
     "tmdb_api_key": {
         "label": "TMDb API Key",
-        "hint": "API Key von themoviedb.org (optional, für bessere Poster/Metadaten).",
+        "hint": "API-Key von themoviedb.org (optional, für bessere Poster/Metadaten).",
         "group": "Poster",
+        "type": "password",
+        "secret": True,
     },
     "tvdb_api_key": {
         "label": "TVDb API Key",
-        "hint": "API Key von thetvdb.com (optional, für Serien-Poster).",
+        "hint": "API-Key von thetvdb.com (optional, für Serien-Poster).",
         "group": "Poster",
+        "type": "password",
+        "secret": True,
     },
     "tvdb_pin": {
         "label": "TVDb PIN",
-        "hint": "PIN für TVDb v4 API (optional, falls v4 genutzt wird).",
+        "hint": "PIN für die TVDb v4 API (optional).",
         "group": "Poster",
+        "type": "password",
+        "secret": True,
     },
 }
 
@@ -150,11 +219,16 @@ _TRUE = ("1", "true", "ja", "yes", "on")
 _FALSE = ("0", "false", "nein", "no", "off")
 
 
+def _clamp_int(key: str, value: int) -> int:
+    lo, hi = INT_BOUNDS.get(key, (-2**31, 2**31))
+    return max(lo, min(hi, value))
+
+
 def _coerce(key: str, raw: Any) -> Any:
     """Rohwert in den deklarierten Typ zwingen, mit Fallback auf den Default."""
     default = DEFAULTS.get(key)
     if isinstance(raw, bool):
-        return raw
+        raw = 1 if raw else 0
     if key in BOOL_KEYS:
         if isinstance(raw, str):
             low = raw.strip().lower()
@@ -168,9 +242,12 @@ def _coerce(key: str, raw: Any) -> Any:
             return default
     if key in INT_KEYS:
         try:
-            return int(float(raw))
+            return _clamp_int(key, int(float(raw)))
         except (TypeError, ValueError):
             return default
+    if key in ENUM_KEYS:
+        val = str(raw).strip()
+        return val if val in ENUM_KEYS[key] else default
     return "" if raw is None else str(raw)
 
 
@@ -217,9 +294,8 @@ def load(db=None, env: dict[str, str] | None = None) -> dict[str, Any]:
             if key in DEFAULTS:
                 result[key] = _coerce(key, row["value"])
 
-    # Plausibilität: nie 0 parallele Worker
-    if result["max_parallel"] < 1:
-        result["max_parallel"] = 1
+    # Plausibilität: nie 0 parallele Worker (und nie unbegrenzt viele)
+    result["max_parallel"] = _clamp_int("max_parallel", int(result["max_parallel"]))
     return result
 
 
@@ -243,6 +319,63 @@ def _mask(secret: str) -> str:
     return secret[:2] + "*" * (len(secret) - 6) + secret[-4:]
 
 
+def field_specs() -> list[dict[str, Any]]:
+    """Feld-Metadaten in stabiler Reihenfolge für die UI."""
+    out: list[dict[str, Any]] = []
+    for group in GROUP_ORDER:
+        for key, meta in FIELD_META.items():
+            if meta["group"] != group:
+                continue
+            spec = {"key": key, **meta}
+            spec.setdefault("type", "text")
+            spec["secret"] = key in SECRET_KEYS
+            out.append(spec)
+    return out
+
+
+def validate(values: dict[str, Any]) -> list[str]:
+    """Eingaben vor dem Speichern prüfen. Rückgabe: Liste verständlicher Fehler."""
+    errors: list[str] = []
+    if not isinstance(values, dict):
+        return ["Ungültige Konfigurationsdaten."]
+    for key, raw in values.items():
+        if key not in DEFAULTS:
+            continue
+        if key in SECRET_KEYS and (raw is None or str(raw) == ""):
+            continue
+        if raw is None:
+            continue
+        label = FIELD_META.get(key, {}).get("label", key)
+        if key in SECRET_KEYS:
+            # nur maskierte Form {is_set, preview} oder String akzeptieren
+            if isinstance(raw, dict):
+                continue
+            continue
+        if key in BOOL_KEYS:
+            if isinstance(raw, (bool, int)) or str(raw).strip().lower() in _TRUE + _FALSE:
+                continue
+            errors.append(f"{label}: bitte Ja/Nein wählen.")
+        elif key in INT_KEYS:
+            try:
+                num = int(float(raw))
+            except (TypeError, ValueError):
+                errors.append(f"{label}: bitte eine ganze Zahl eingeben.")
+                continue
+            lo, hi = INT_BOUNDS.get(key, (-2**31, 2**31))
+            if num < lo or num > hi:
+                errors.append(f"{label}: Wert muss zwischen {lo} und {hi} liegen.")
+        elif key in ENUM_KEYS:
+            if str(raw) not in ENUM_KEYS[key]:
+                errors.append(f"{label}: ungültige Auswahl.")
+        elif key == "download_dir":
+            if not str(raw).strip().startswith("/"):
+                errors.append(f"{label}: bitte einen absoluten Pfad angeben (beginnend mit /).")
+        elif key == "jellyfin_mount_path":
+            if not str(raw).strip().startswith("/"):
+                errors.append(f"{label}: bitte einen absoluten Pfad angeben (beginnend mit /).")
+    return errors
+
+
 def save(db, values: dict[str, Any]) -> list[str]:
     """Werte speichern. Rückgabe: Liste der tatsächlich veränderten Schlüssel."""
     changed: list[str] = []
@@ -250,11 +383,12 @@ def save(db, values: dict[str, Any]) -> list[str]:
         for key, raw in values.items():
             if key not in DEFAULTS:
                 continue
-            if key in SECRET_KEYS and (raw is None or str(raw) == ""):
+            if key in SECRET_KEYS and (raw is None or str(raw) == "" or isinstance(raw, dict)):
                 continue
             if raw is None:
                 continue
-            text = str(raw)
+            coerced = _coerce(key, raw)
+            text = str(coerced)
             old = con.execute(
                 "SELECT value FROM settings WHERE key=?", (key,)
             ).fetchone()

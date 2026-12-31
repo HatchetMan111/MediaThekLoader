@@ -68,14 +68,6 @@ _SERIES_PATTERNS = [
 ]
 
 # Patterns um Serientitel zu extrahieren (alles vor SxxExx/Staffel/Folge)
-_TITLE_CLEAN_PATTERNS = [
-    re.compile(r"\s*[Ss]\d{1,2}[Ee]\d{1,2}.*$"),
-    re.compile(r"\s*[Ss]taffel\s+\d{1,2}\s+[Ff]olge\s+\d{1,2}.*$"),
-    re.compile(r"\s*\d{1,2}x\d{1,2}.*$"),
-    re.compile(r"\s*[Ee]pisode\s+\d{1,2}.*$"),
-    re.compile(r"\s*[Ff]olge\s+\d{1,2}.*$"),
-    re.compile(r"\s*[Ss]taffel\s+\d{1,2}.*$"),
-]
 
 
 def _safe_name(title: str) -> str:
@@ -85,37 +77,34 @@ def _safe_name(title: str) -> str:
     return name[:180]
 
 
-def _extract_series_info(title: str) -> Optional[Tuple[str, int, int, str]]:
+def _extract_series_info(title: str) -> Optional[Tuple[str, int, int, Optional[str]]]:
     """
-    Extrahiert Serien-Info aus Titel.
-    
+    Extrahiert Serien-Info aus Titel (Roh-Titel, nicht dateisystem-bereinigt).
+
     Returns:
         (serientitel, staffel, episode, episodentitel) oder None wenn keine Serie erkannt
     """
     if not title:
         return None
-    
+
     title_clean = title.strip()
-    
+
     for pattern, extractor in _SERIES_PATTERNS:
         match = pattern.search(title_clean)
         if match:
             season, episode = extractor(match)
             # Serientitel = alles vor dem Pattern
-            series_title = _TITLE_CLEAN_PATTERNS[0].sub("", title_clean)
-            for p in _TITLE_CLEAN_PATTERNS[1:]:
-                series_title = p.sub("", series_title)
+            series_title = title_clean[:match.start()]
             series_title = series_title.strip(" -:_.")
             if not series_title:
                 series_title = "Unbekannte Serie"
-            
+
             # Episodentitel = alles nach dem Pattern (SxxExx - Titel oder SxxExx Titel)
             after = title_clean[match.end():].lstrip(" -:_.").strip()
-            # Falls kein Episodentitel da ist, Fallback auf Serientitel
-            episode_title = after if after else series_title
-            
-            return (_safe_name(series_title), season, episode, _safe_name(episode_title))
-    
+            episode_title = after if after else None
+
+            return (series_title, season, episode, episode_title)
+
     return None
 
 
@@ -166,10 +155,12 @@ class DownloadWorker:
         self.db = db
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self._pool_threads: list[threading.Thread] = []
         self._pids: dict[int, subprocess.Popen] = {}
         self._lock = threading.Lock()
+        self._active = 0
+        self._watch_running = False
         self._settings = config_mod.load(db)
-        self._running = 0
         # Fortschritts-Throttle: job_id -> (zuletzt geschriebener %, Zeitstempel)
         self._progress_last: dict[int, tuple[float, float]] = {}
         # TVDb-Token-Cache (Auth nur einmal, Token ~24h gültig)
@@ -184,15 +175,22 @@ class DownloadWorker:
         if requeued:
             log.info("%d unterbrochene Downloads neu eingereiht", requeued)
         self._stop.clear()
-        for i in range(self._settings["max_parallel"]):
-            t = threading.Thread(target=self._loop, name=f"dl-{i}", daemon=True)
-            t.start()
-            self._threads.append(t)
+        self._ensure_pool_size()
         # Watchlist-Prüfer (Serien-Abos) im Hintergrund.
         wt = threading.Thread(target=self._watch_loop, name="watch", daemon=True)
         wt.start()
         self._threads.append(wt)
         log.info("Download-Worker gestartet (%d Threads)", len(self._threads))
+
+    def _ensure_pool_size(self) -> None:
+        """Thread-Pool an `max_parallel` anpassen (greift ohne Neustart)."""
+        want = max(1, int(self._settings.get("max_parallel", 2)))
+        while sum(1 for t in self._pool_threads if t.is_alive()) < want:
+            idx = len(self._pool_threads)
+            t = threading.Thread(target=self._loop, name=f"dl-{idx}", daemon=True)
+            t.start()
+            self._pool_threads.append(t)
+            self._threads.append(t)
 
     def stop(self) -> None:
         self._stop.set()
@@ -206,6 +204,7 @@ class DownloadWorker:
 
     def refresh_settings(self) -> None:
         self._settings = config_mod.load(self.db)
+        self._ensure_pool_size()
 
     def cancel(self, job_id: int) -> None:
         """Laufenden yt-dlp-Prozess eines Jobs abbrechen (fürs Löschen)."""
@@ -219,30 +218,44 @@ class DownloadWorker:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            self.refresh_settings()
-            if self._settings.get("paused"):
-                self._stop.wait(2.0)   # pausiert: keine neuen Downloads
-                continue
-            jobs = self.db.queued_jobs()
-            if not jobs:
+            claimed = None
+            try:
+                self.refresh_settings()
+                if self._settings.get("paused"):
+                    self._stop.wait(2.0)   # pausiert: keine neuen Downloads
+                    continue
+                # Thread-Anzahl + laufende Jobs unter demselben Lock prüfen,
+                # damit zwei Threads bei max_parallel=1 nicht gleichzeitig starten.
+                with self._lock:
+                    max_par = max(1, int(self._settings.get("max_parallel", 2)))
+                    if self._active < max_par:
+                        for cand in self.db.queued_jobs():
+                            if self.db.claim_job(cand["id"]):
+                                claimed = cand
+                                claimed["status"] = "downloading"
+                                self._active += 1
+                                break
+            except Exception as exc:  # noqa: BLE001 – DB kurz weg? Thread am Leben halten
+                log.exception("Worker-Schleife: %s", exc)
                 self._stop.wait(2.0)
                 continue
-            # Atomar beanspruchen – verhindert Doppelstart durch 2 Threads
-            claimed = None
-            for cand in jobs:
-                if self.db.claim_job(cand["id"]):
-                    claimed = cand
-                    claimed["status"] = "downloading"
-                    break
             if claimed is None:
-                continue  # alle bereits von anderen Threads übernommen
+                self._stop.wait(1.0)
+                continue
             try:
                 self._run_job(claimed)
             except Exception as exc:  # noqa: BLE001 – ein Job killt nie den Thread
                 log.exception("Worker-Fehler bei Job %s: %s", claimed["id"], exc)
-                if self.db.get_job(claimed["id"]) is not None:
-                    self.db.update_job(claimed["id"], status="error",
-                                       error=f"{type(exc).__name__}: {exc}")
+                try:
+                    if self.db.get_job(claimed["id"]) is not None:
+                        self.db.update_job(claimed["id"], status="error",
+                                           error=f"{type(exc).__name__}: {exc}")
+                except Exception:  # noqa: BLE001
+                    pass
+            finally:
+                with self._lock:
+                    self._active = max(0, self._active - 1)
+                self._progress_last.pop(claimed["id"], None)
 
     # ----------------------------------------------------------- Watchlist
 
@@ -264,42 +277,56 @@ class DownloadWorker:
         """Alle aktiven Abos prüfen, neue (ungesehene) Treffer einreihen."""
         from . import search as search_mod
 
-        total = 0
-        settings = self._settings
-        for w in self.db.list_watches():
-            if not w.get("active"):
-                continue
-            try:
-                res = search_mod.search(w["query"],
-                                        limit=int(settings.get("search_limit", 100)),
-                                        age_days=int(settings.get("search_age_days", 200)))
-            except Exception as exc:  # noqa: BLE001
-                log.exception("Watchlist-Suche fehlgeschlagen: %s", exc)
-                self.db.touch_watch(w["id"], 0)
-                continue
-            if not res.get("ok"):
-                log.warning("Abo '%s': Suche fehlgeschlagen: %s", w["query"], res.get("error"))
-                self.db.touch_watch(w["id"], 0)
-                continue
-            seen = self.db.seen_urls(w["id"])
-            added = 0
-            for it in res["results"]:
-                url = it.get("url")
-                if not url or url in seen:
+        with self._lock:
+            if self._watch_running:
+                return 0
+            self._watch_running = True
+        try:
+            self.refresh_settings()
+            total = 0
+            settings = self._settings
+            for w in self.db.list_watches():
+                if not w.get("active"):
                     continue
-                q = (it.get("qualities") or [{}])[0]
-                self.db.add_job(
-                    title=f"{it['title']} · {q.get('label', '')}".strip(" ·"),
-                    url=q.get("url") or url, source="watch",
-                    channel=it.get("channel"), duration=it.get("duration"))
-                self.db.mark_seen(w["id"], url)
-                seen.add(url)
-                added += 1
-            self.db.touch_watch(w["id"], added)
-            total += added
-            if added:
-                log.info("Abo '%s': %d neue Folge(n) eingereiht", w["query"], added)
-        return total
+                try:
+                    res = search_mod.search(w["query"],
+                                            limit=int(settings.get("search_limit", 100)),
+                                            age_days=int(settings.get("search_age_days", 200)))
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("Watchlist-Suche fehlgeschlagen: %s", exc)
+                    self.db.touch_watch(w["id"], 0)
+                    continue
+                if not res.get("ok"):
+                    log.warning("Abo '%s': Suche fehlgeschlagen: %s", w["query"], res.get("error"))
+                    self.db.touch_watch(w["id"], 0)
+                    continue
+                seen = self.db.seen_urls(w["id"])
+                added = 0
+                for it in res["results"]:
+                    url = it.get("url")
+                    if not url or url in seen:
+                        continue
+                    q = (it.get("qualities") or [{}])[0]
+                    job_url = q.get("url") or url
+                    if self.db.find_active_by_url(job_url):
+                        self.db.mark_seen(w["id"], url)
+                        seen.add(url)
+                        continue
+                    self.db.add_job(
+                        title=f"{it['title']} · {q.get('label', '')}".strip(" ·"),
+                        url=job_url, source="watch",
+                        channel=it.get("channel"), duration=it.get("duration"))
+                    self.db.mark_seen(w["id"], url)
+                    seen.add(url)
+                    added += 1
+                self.db.touch_watch(w["id"], added)
+                total += added
+                if added:
+                    log.info("Abo '%s': %d neue Folge(n) eingereiht", w["query"], added)
+            return total
+        finally:
+            with self._lock:
+                self._watch_running = False
 
     # ----------------------------------------------------------- Poster (TMDb/TVDb)
 
@@ -445,47 +472,6 @@ class DownloadWorker:
         
         return None
 
-    def run_watches(self) -> int:
-        """Alle aktiven Abos prüfen, neue (ungesehene) Treffer einreihen."""
-        from . import search as search_mod
-
-        total = 0
-        settings = self._settings
-        for w in self.db.list_watches():
-            if not w.get("active"):
-                continue
-            try:
-                res = search_mod.search(w["query"],
-                                        limit=int(settings.get("search_limit", 100)),
-                                        age_days=int(settings.get("search_age_days", 200)))
-            except Exception as exc:  # noqa: BLE001
-                log.exception("Watchlist-Suche fehlgeschlagen: %s", exc)
-                self.db.touch_watch(w["id"], 0)
-                continue
-            if not res.get("ok"):
-                log.warning("Abo '%s': Suche fehlgeschlagen: %s", w["query"], res.get("error"))
-                self.db.touch_watch(w["id"], 0)
-                continue
-            seen = self.db.seen_urls(w["id"])
-            added = 0
-            for it in res["results"]:
-                url = it.get("url")
-                if not url or url in seen:
-                    continue
-                q = (it.get("qualities") or [{}])[0]
-                self.db.add_job(
-                    title=f"{it['title']} · {q.get('label', '')}".strip(" ·"),
-                    url=q.get("url") or url, source="watch",
-                    channel=it.get("channel"), duration=it.get("duration"))
-                self.db.mark_seen(w["id"], url)
-                seen.add(url)
-                added += 1
-            self.db.touch_watch(w["id"], added)
-            total += added
-            if added:
-                log.info("Abo '%s': %d neue Folge(n) eingereiht", w["query"], added)
-        return total
-
     # ----------------------------------------------------------- Ein Download
 
     def _run_job(self, job: dict[str, Any]) -> None:
@@ -575,6 +561,8 @@ class DownloadWorker:
             try:
                 raw_path = self._execute(cmd, job_id, staging, is_pl)
             except _Stopped:
+                # Beim Herunterfahren angehalten: Teildatei behalten, damit
+                # --continue nach dem Neustart weiterläuft.
                 self.db.update_job(job_id, status="queued", progress=0.0)
                 return
             except subprocess.CalledProcessError as exc:
@@ -582,8 +570,12 @@ class DownloadWorker:
                 last_err = _friendly_error(last_err)
                 log.warning("Job %s Versuch %d fehlgeschlagen: %s",
                             job_id, attempts, last_err[:200])
+                if self.db.get_job(job_id) is None:
+                    self._cleanup_staging(staging)
+                    return
                 self.db.update_job(job_id, error=last_err[:500])
-                self._cleanup_staging(staging)  # .part/.temp wegräumen
+                # staging NICHT vor jedem Versuch löschen: --continue setzt an
+                # der Teildatei an. Erst nach dem letzten Fehlversuch aufräumen.
                 if attempts < max_attempts:
                     time.sleep(2)
                 continue
@@ -610,8 +602,11 @@ class DownloadWorker:
             log.info("Job %s fertig: %s (%d Bytes)", job_id, final_path, size)
             return
 
-        # Alle Versuche fehlgeschlagen
+        # Alle Versuche fehlgeschlagen (oder Worker gestoppt)
         self._cleanup_staging(staging)
+        if self._stop.is_set() and not last_err:
+            self.db.update_job(job_id, status="queued", progress=0.0)
+            return
         self.db.update_job(job_id, status="error", error=(last_err or "Unbekannter Fehler")[:500])
 
     def _finalize_playlist(self, staging: Path, job: dict[str, Any],
@@ -628,15 +623,16 @@ class DownloadWorker:
         dest.mkdir(parents=True, exist_ok=True)
         year: int | None = None
         for p in sorted(staging.iterdir()):
-            if p.is_file():
-                if p.suffix == ".info.json" and year is None:
-                    try:
-                        import json
-                        info = json.loads(p.read_text(encoding="utf-8"))
-                        year = self._extract_year(info, job)
-                    except Exception:  # noqa: BLE001
-                        pass
-                p.replace(dest / p.name)
+            if not p.is_file():
+                continue
+            if p.name.endswith(".info.json") and year is None:
+                try:
+                    import json
+                    info = json.loads(p.read_text(encoding="utf-8"))
+                    year = self._extract_year(info, job)
+                except Exception:  # noqa: BLE001
+                    pass
+            p.replace(dest / p.name)
         try:
             staging.rmdir()
         except Exception:  # noqa: BLE001
@@ -666,42 +662,61 @@ class DownloadWorker:
         """
         src = Path(raw_path)
         info = self._read_info(src)
-        title = (info.get("title") or job.get("title") or src.stem).strip()
+        # Roh-Titel für Metadaten-Suche (TMDb/TVDb) behalten; erst für Pfade
+        # und Dateinamen bereinigen.
+        raw_title = (info.get("title") or job.get("title") or src.stem).strip()
         year = self._extract_year(info, job)
-        
-        # Serien-Erkennung
-        series_info = _extract_series_info(title)
+        safe_title = _safe_name(raw_title)
+
+        # Serien-Erkennung (über die Einstellung abschaltbar)
+        series_info = None
+        if settings.get("series_detection"):
+            series_info = _extract_series_info(raw_title)
         if series_info:
-            series_title, season, episode, episode_title = series_info
+            series_title_raw, season, episode, episode_title_raw = series_info
             is_series = True
         else:
-            series_title = None
+            series_title_raw = None
             season = episode = None
-            episode_title = None
+            episode_title_raw = None
             is_series = False
-        
-        title = _safe_name(title)
-        
+
+        suffix = src.suffix or ".mp4"
         jellyfin = settings.get("library_mode") == "jellyfin"
+        poster_dir: Path | None = None
+        series_root: Path | None = None
+        ep_title_for_nfo: str | None = None
         if jellyfin:
-            if is_series and series_title:
-                # Serie: <Serientitel>/Staffel XX/
-                season_dir = download_dir / series_title / f"Staffel {season:02d}"
-                season_dir.mkdir(parents=True, exist_ok=True)
-                # Dateiname: SxxExx - Episodentitel (nur Episodentitel, nicht voller Serientitel)
-                ep_title = episode_title or _safe_name(title)
-                final = season_dir / f"S{season:02d}E{episode:02d} - {ep_title}{src.suffix or '.mp4'}"
-                library_path = str(season_dir)
+            if is_series and series_title_raw:
+                series_name = _safe_name(series_title_raw)
+                ep_title = _safe_name(episode_title_raw or raw_title)
+                ep_title_for_nfo = episode_title_raw or raw_title
+                series_root = download_dir / series_name
+                if settings.get("series_format", "jellyfin") == "flat":
+                    # Flach: alle Folgen direkt im Serienordner
+                    lib_dir = series_root
+                    lib_dir.mkdir(parents=True, exist_ok=True)
+                    final = lib_dir / f"S{season:02d}E{episode:02d} - {ep_title}{suffix}"
+                    library_path = str(lib_dir)
+                else:
+                    # Jellyfin: <Serientitel>/Staffel XX/
+                    lib_dir = series_root / f"Staffel {season:02d}"
+                    lib_dir.mkdir(parents=True, exist_ok=True)
+                    final = lib_dir / f"S{season:02d}E{episode:02d} - {ep_title}{suffix}"
+                    library_path = str(lib_dir)
+                poster_dir = series_root
             else:
                 # Film: <Titel> (<Jahr>)/
-                folder_name = f"{title} ({year})" if year else title
+                folder_name = f"{safe_title} ({year})" if year else safe_title
                 lib_dir = download_dir / folder_name
                 lib_dir.mkdir(parents=True, exist_ok=True)
-                final = lib_dir / f"{folder_name}{src.suffix or '.mp4'}"
+                final = lib_dir / f"{folder_name}{suffix}"
                 library_path = str(lib_dir)
+                poster_dir = lib_dir
         else:
-            final = download_dir / src.name
+            final = self._unique_path(download_dir / src.name, job.get("id"))
             library_path = None
+            poster_dir = None
 
         # Thumbnail aus staging sichern (bevor MP4 verschoben wird)
         staged_thumb = None
@@ -714,45 +729,82 @@ class DownloadWorker:
 
         # MP4 verschieben (staging → Ziel)
         if src.resolve() != final.resolve():
+            if final.exists():
+                final = self._unique_path(final, job.get("id"))
             src.replace(final)
 
         # Poster: TMDb/TVDb bevorzugt, Fallback MVW-Thumbnail
         poster_path = None
         if settings.get("write_thumbnails"):
-            img_data = self._fetch_poster(title, year, is_series, series_title, season)
-            if img_data:
-                poster = final.with_name("poster.jpg")
-                try:
-                    poster.write_bytes(img_data)
-                    poster_path = str(poster)
-                except Exception:  # noqa: BLE001
-                    pass
-            if not poster_path and staged_thumb:
-                try:
-                    poster = final.with_name("poster.jpg")
-                    staged_thumb.replace(poster)
-                    poster_path = str(poster)
-                except Exception:  # noqa: BLE001
-                    pass
+            img_data = self._fetch_poster(raw_title, year, is_series,
+                                          series_title_raw, season)
+            if is_series and poster_dir is not None:
+                # Jellyfin: Serien-Cover im Serienordner, Episodenbild daneben
+                if staged_thumb is not None:
+                    try:
+                        ep_thumb = final.with_name(final.stem + "-thumb.jpg")
+                        staged_thumb.replace(ep_thumb)
+                        poster_path = str(ep_thumb)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if img_data:
+                    poster = poster_dir / "poster.jpg"
+                    try:
+                        poster.write_bytes(img_data)
+                        poster_path = poster_path or str(poster)
+                    except Exception:  # noqa: BLE001
+                        pass
+            else:
+                # Flaches Layout: Poster neben der Datei (<name>.jpg), damit
+                # nicht alle Filme dieselbe poster.jpg überschreiben.
+                poster_target = (poster_dir / "poster.jpg") if poster_dir is not None \
+                    else final.with_suffix(".jpg")
+                if img_data:
+                    try:
+                        poster_target.write_bytes(img_data)
+                        poster_path = str(poster_target)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if not poster_path and staged_thumb:
+                    try:
+                        staged_thumb.replace(poster_target)
+                        poster_path = str(poster_target)
+                    except Exception:  # noqa: BLE001
+                        pass
 
         # .nfo schreiben (Titel/Jahr/Staffel/Episode) – Jellyfin liest das ohne TMDb
         if jellyfin:
-            self._write_nfo(final, title, year, info, is_series, series_title, season, episode)
+            nfo_title = ep_title_for_nfo if is_series else raw_title
+            self._write_nfo(final, nfo_title or safe_title, year, info,
+                            is_series, series_title_raw, season, episode)
 
         # info-json aufräumen (bleibt nur im staging, stört Jellyfin nicht)
         self._cleanup_sidecars(src, final)
         return str(final), poster_path, year, library_path
 
+    @staticmethod
+    def _unique_path(path: Path, job_id: Any = None) -> Path:
+        """Freien Dateinamen finden (bestehende Dateien nicht überschreiben)."""
+        if not path.exists():
+            return path
+        stem, suffix = path.stem, path.suffix
+        candidate = path.with_name(f"{stem} [{job_id}]{suffix}" if job_id else f"{stem} (2){suffix}")
+        idx = 2
+        while candidate.exists():
+            candidate = path.with_name(f"{stem} ({idx}){suffix}")
+            idx += 1
+        return candidate
+
     def _read_info(self, src: Path) -> dict[str, Any]:
         import json
 
-        cand = src.with_suffix(src.suffix + ".info.json")
-        if not cand.exists():
-            cand = src.parent / (src.stem + ".info.json")
-        try:
-            return json.loads(cand.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            return {}
+        for cand in (src.with_suffix(".info.json"), Path(str(src) + ".info.json")):
+            if cand.exists():
+                try:
+                    return json.loads(cand.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    return {}
+        return {}
 
     @staticmethod
     def _extract_year(info: dict[str, Any], job: dict[str, Any]) -> int | None:
@@ -860,12 +912,20 @@ class DownloadWorker:
                 if line.startswith("PROG "):
                     self._handle_progress(job_id, line[5:])
             proc.wait()
+        except _Stopped:
+            self._terminate(proc)
+            raise
+        except Exception:
+            self._terminate(proc)
+            raise
         finally:
+            if proc.poll() is None:
+                self._terminate(proc)
             with self._lock:
                 self._pids.pop(job_id, None)
+            drain.join(timeout=2)
 
         if proc.returncode != 0:
-            drain.join(timeout=2)
             err = "\n".join(err_lines).strip()
             raise subprocess.CalledProcessError(proc.returncode, cmd, stderr=err)
 
@@ -876,6 +936,20 @@ class DownloadWorker:
             raise subprocess.CalledProcessError(
                 1, cmd, stderr="Download meldete Erfolg, aber keine Datei gefunden.")
         return final_path
+
+    @staticmethod
+    def _terminate(proc: subprocess.Popen) -> None:
+        """Prozess sauber beenden; notfalls nach 5 s killen."""
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                pass
 
     @staticmethod
     def _find_media(staging: Path) -> str:
@@ -925,6 +999,10 @@ _worker_lock = threading.Lock()
 def get_worker(db: Database) -> DownloadWorker:
     global _worker
     with _worker_lock:
+        if _worker is not None and _worker.db.path != db.path:
+            # Andere Datenbank (z. B. Test-Client): alten Worker sauber ersetzen.
+            _worker.stop()
+            _worker = None
         if _worker is None:
             _worker = DownloadWorker(db)
             _worker.start()

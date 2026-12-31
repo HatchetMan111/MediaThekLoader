@@ -2,32 +2,47 @@
 
 Liefert die gebaute `web/dist` als statisches Frontend aus und darunter die
 JSON-API. Bindet an 0.0.0.0 (LAN-erreichbar) – bewusst ohne Authentifizierung;
-der Installer weist darauf hin.
+der Installer und das README weisen darauf hin.
 
 Endpunkte:
   GET    /api/health
   GET    /api/stats
-  GET    /api/config            Wirksame Konfiguration (maskiert)
+  GET    /api/config            Wirksame Konfiguration (maskiert) + Feld-Metadaten
   POST   /api/config            Konfiguration speichern
   POST   /api/search            Mediathek durchsuchen {query}
+  GET    /api/top               kuratierte Filme (mediathekkino.de)
   POST   /api/jobs              Job anlegen {title,url,source,...} oder {urls:[...]}
+  POST   /api/jobs/clear        Warteschlange leeren (queued/error)
   GET    /api/jobs              Job-Liste (optional ?status=)
   GET    /api/jobs/<id>         Einzelner Job
-  DELETE /api/jobs/<id>         Job löschen
+  DELETE /api/jobs/<id>         Job + Dateien löschen
+  POST   /api/jobs/<id>/bump    Priorität nach vorn
   GET    /api/file/<id>         Datei herunterladen (nur wenn status=done)
+  GET    /api/poster/<id>       Vorschaubild
+  GET    /api/library           fertige Dateien
+  GET    /api/disk              Speicherplatz
+  GET    /api/files             Datei-Manager
+  GET    /api/files/download    Datei/Ordner (ZIP) herunterladen
+  POST   /api/files/delete      Datei/Ordner löschen
+  GET    /api/watch             Abos
+  POST   /api/watch             Abo anlegen
+  DELETE /api/watch/<id>        Abo löschen
+  POST   /api/watch/run         Abos jetzt prüfen
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
+from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import __version__
 from . import config as config_mod
 from . import search as search_mod
 from . import top as top_mod
@@ -40,6 +55,10 @@ DB_PATH = os.environ.get("MEDIATHEKLOADER_DB", "/opt/mediathekloader/data/mediat
 WEB_DIST = Path(os.environ.get("MEDIATHEKLOADER_WEB", "/opt/mediathekloader/web/dist"))
 HOST = os.environ.get("MEDIATHEKLOADER_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MEDIATHEKLOADER_PORT", "8780"))
+
+MAX_BATCH_URLS = 500
+_ICON_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_URL_RE = re.compile(r"^https?://\S+$", re.IGNORECASE)
 
 
 def _dir_size(p: Path) -> int:
@@ -54,12 +73,23 @@ def _is_playlist(url: str, override) -> bool:
     if override is not None:
         return bool(override)
     u = (url or "").lower()
-    return ("list=" in u) or ("/playlist" in u) or ("&index=" in u and "list=" in u)
+    return ("list=" in u) or ("/playlist" in u)
+
+
+def _normalize_url(raw: Any) -> str | None:
+    """Nur echte http(s)-URLs akzeptieren; gibt den bereinigten String zurück."""
+    if not isinstance(raw, str):
+        return None
+    url = raw.strip()
+    if not url or len(url) > 4096 or not _URL_RE.match(url):
+        return None
+    return url
 
 
 def _cleanup_temp(path: Path) -> None:
     """Temporäres ZIP-Verzeichnis nach dem Senden entfernen."""
     import shutil
+
     try:
         shutil.rmtree(path.parent, ignore_errors=True)
     except Exception:  # noqa: BLE001
@@ -79,11 +109,41 @@ def _make_zip(folder: Path, background: BackgroundTasks) -> FileResponse:
                         media_type="application/zip")
 
 
-def _purge_job_files(job: dict) -> None:
-    """Dateien eines Jobs von der Platte löschen (MP4, Poster, nfo, Ordner)."""
+def _jellyfin_info(cfg: dict[str, Any]) -> dict[str, Any]:
+    mount = cfg.get("jellyfin_mount_path", "/media/mediathek")
+    return {
+        "download_dir": cfg["download_dir"],
+        "library_mode": cfg["library_mode"],
+        "mount_path": mount,
+        "hint": ("Pfad im LXC. In Jellyfin als Medienordner einbinden – "
+                 "den Container-Ordner per pct-Bind-Mount oder NFS durchreichen. "
+                 "Im Jellyfin-Container ist der Pfad: " + mount),
+    }
+
+
+def _config_payload(db: Database) -> dict[str, Any]:
+    cfg = config_mod.load(db)
+    return {
+        "config": config_mod.public_view(cfg),
+        "fields": config_mod.field_specs(),
+        "jellyfin": _jellyfin_info(cfg),
+    }
+
+
+def _purge_job_files(job: dict[str, Any], download_dir: Path | None = None) -> None:
+    """Dateien eines Jobs von der Platte löschen (MP4, Poster, nfo, Ordner).
+
+    Entfernt nur leere Ordner bzw. Ordner, in denen nach dem Löschen nur noch
+    Bilder (Poster/Thumbnails) liegen – fremde Folgen derselben Serie bleiben
+    unberührt. Gemeinsame Serien-Poster werden erst entfernt, wenn keine Folge
+    der Serie mehr vorhanden ist.
+    """
     import shutil
 
+    VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".m4v")
+    IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
     removed: list[str] = []
+    base = download_dir.resolve() if download_dir else None
     fp = job.get("file_path")
     if fp:
         p = Path(fp)
@@ -92,14 +152,17 @@ def _purge_job_files(job: dict) -> None:
                 shutil.rmtree(p)          # Playlist-Ordner
                 removed.append(str(p))
             else:
-                for cand in (p, Path(fp).with_suffix(".nfo")):
+                for cand in (p, p.with_suffix(".nfo")):
                     if cand.exists():
                         cand.unlink()
                         removed.append(str(cand))
         except Exception:  # noqa: BLE001
             pass
+
     pp = job.get("poster_path")
-    if pp:
+    lib = job.get("library_path")
+    if pp and not lib:
+        # Flaches Layout: Poster liegt eindeutig neben der Datei (<name>.jpg).
         try:
             p = Path(pp)
             if p.exists():
@@ -107,15 +170,42 @@ def _purge_job_files(job: dict) -> None:
                 removed.append(str(p))
         except Exception:  # noqa: BLE001
             pass
-    # Jellyfin-Ordner entfernen, wenn er jetzt leer ist
-    lp = job.get("library_path")
-    if lp:
+
+    # Leere Jellyfin-Ordner (Staffel, Serie, Film) bis zum Download-Ordner aufräumen.
+    starts = [lib] if lib else []
+    if fp:
+        starts.append(str(Path(fp).parent))
+    for start in starts:
+        if not start:
+            continue
         try:
-            d = Path(lp)
-            if d.is_dir() and not any(d.iterdir()):
-                d.rmdir()
+            d = Path(start)
+            while d.is_dir() and base is not None and d.resolve() != base \
+                    and base in d.resolve().parents:
+                entries = list(d.iterdir())
+                if not entries:
+                    d.rmdir()
+                    d = d.parent
+                    continue
+                remaining_videos = [
+                    e for e in entries
+                    if e.is_file() and e.suffix.lower() in VIDEO_EXTS
+                ]
+                all_images = all(
+                    e.is_file() and e.suffix.lower() in IMAGE_EXTS for e in entries
+                )
+                if not remaining_videos and all_images:
+                    # Nur noch Poster/Thumbnails übrig -> mit aufräumen.
+                    for e in entries:
+                        e.unlink()
+                        removed.append(str(e))
+                    d.rmdir()
+                    d = d.parent
+                    continue
+                break
         except Exception:  # noqa: BLE001
             pass
+
     # job-eigenes staging aufräumen
     if fp:
         try:
@@ -130,19 +220,28 @@ def _purge_job_files(job: dict) -> None:
         log.info("Job %s: Dateien gelöscht: %s", job["id"], removed)
 
 
+def _dist_file(rel: str, media_type: str | None = None,
+               cache: str = "no-cache") -> FileResponse:
+    """Datei aus dem gebauten Frontend ausliefern (nur innerhalb von WEB_DIST)."""
+    base = WEB_DIST.resolve()
+    candidate = (base / rel).resolve()
+    if candidate != base and base not in candidate.parents:
+        raise HTTPException(404, "Nicht gefunden.")
+    if not candidate.is_file():
+        raise HTTPException(404, "Nicht gefunden.")
+    headers = {"Cache-Control": cache}
+    return FileResponse(str(candidate), media_type=media_type, headers=headers)
+
+
 def create_app(db_path: str = DB_PATH) -> FastAPI:
     app = FastAPI(
         title="MediathekLoader",
         description="Lokaler Downloader für die öffentliche Mediathek",
-        version="1.0.0",
-    )
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
+        version=__version__,
     )
 
+    # Kein CORS: die UI wird vom selben Origin ausgeliefert. Damit können
+    # fremde Webseiten die LAN-API nicht im Browser des Nutzers aufrufen.
     db = Database(db_path)
     # Worker starten (requeuet halbfertige Downloads nach Neustart).
     get_worker(db)
@@ -151,7 +250,7 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "database": db_path}
+        return {"status": "ok", "version": __version__}
 
     @app.get("/api/stats")
     def stats():
@@ -163,36 +262,19 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
 
     @app.get("/api/config")
     def get_config():
-        cfg = config_mod.load(db)
-        return {
-            "config": config_mod.public_view(cfg),
-            "jellyfin": {
-                "download_dir": cfg["download_dir"],
-                "library_mode": cfg["library_mode"],
-                "mount_path": cfg.get("jellyfin_mount_path", "/media/mediathek"),
-                "hint": ("Pfad im LXC. In Jellyfin als Medienordner einbinden – "
-                         "den Container-Ordner per pct-Bind-Mount oder NFS "
-                         "durchreichen. Im Jellyfin-Container ist der Pfad: " + cfg.get("jellyfin_mount_path", "/media/mediathek")),
-            },
-        }
+        return _config_payload(db)
 
     @app.post("/api/config")
     def set_config(payload: dict):
-        changed = config_mod.save(db, payload or {})
+        payload = payload or {}
+        errors = config_mod.validate(payload)
+        if errors:
+            raise HTTPException(400, " ".join(errors))
+        changed = config_mod.save(db, payload)
         get_worker(db).refresh_settings()
-        cfg = config_mod.load(db)
-        return {
-            "changed": changed,
-            "config": config_mod.public_view(cfg),
-            "jellyfin": {
-                "download_dir": cfg["download_dir"],
-                "library_mode": cfg["library_mode"],
-                "mount_path": cfg.get("jellyfin_mount_path", "/media/mediathek"),
-                "hint": ("Pfad im LXC. In Jellyfin als Medienordner einbinden – "
-                         "den Container-Ordner per pct-Bind-Mount oder NFS "
-                         "durchreichen. Im Jellyfin-Container ist der Pfad: " + cfg.get("jellyfin_mount_path", "/media/mediathek")),
-            },
-        }
+        out = _config_payload(db)
+        out["changed"] = changed
+        return out
 
     # ----------------------------------------------------------- Suche
 
@@ -200,12 +282,11 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
     def do_search(payload: dict):
         query = (payload or {}).get("query", "")
         settings = config_mod.load(db)
-        result = search_mod.search(
+        return search_mod.search(
             query,
             limit=int(settings["search_limit"]),
             age_days=int(settings["search_age_days"]),
         )
-        return result
 
     # ----------------------------------------------------------- Top Aktuell
 
@@ -228,20 +309,29 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         payload = payload or {}
         created: list[int] = []
         skipped: list[str] = []  # URLs, die bereits existieren (Dedupe)
-        # Sammel-Upload (mehrere Treffer / mehrere URLs)
+        invalid: list[str] = []
+
         def _add_one(title, url, source, channel, duration, playlist):
-            if not url:
+            clean = _normalize_url(url)
+            if clean is None:
+                invalid.append(str(url)[:200])
                 return
-            existing = db.find_active_by_url(url)
-            if existing:
-                skipped.append(url)
+            if db.find_active_by_url(clean):
+                skipped.append(clean)
                 return
-            created.append(db.add_job(title=title, url=url, source=source,
-                                      channel=channel, duration=duration,
-                                      is_playlist=_is_playlist(url, playlist)))
+            created.append(db.add_job(
+                title=str(title or clean)[:500], url=clean,
+                source=str(source or "link")[:40],
+                channel=str(channel)[:200] if channel else None,
+                duration=duration if isinstance(duration, int) else None,
+                is_playlist=_is_playlist(clean, playlist)))
 
         urls = payload.get("urls")
         if isinstance(urls, list):
+            if not urls:
+                raise HTTPException(400, "Keine URLs übergeben.")
+            if len(urls) > MAX_BATCH_URLS:
+                raise HTTPException(400, f"Zu viele URLs auf einmal (max. {MAX_BATCH_URLS}).")
             for entry in urls:
                 if isinstance(entry, dict):
                     url = entry.get("url")
@@ -251,9 +341,11 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
                     source = entry.get("source", "search")
                     playlist = entry.get("playlist")
                 else:
-                    url, title, channel, duration, source = str(entry), str(entry), None, None, "link"
-                    playlist = None
+                    url = entry
+                    title, channel, duration, source, playlist = str(entry), None, None, "link", None
                 _add_one(title, url, source, channel, duration, playlist)
+            if not created and not skipped and invalid:
+                raise HTTPException(400, "Keine gültige http(s)-URL übergeben.")
         else:
             url = payload.get("url")
             if not url:
@@ -261,11 +353,23 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
             _add_one(payload.get("title") or url, url,
                      payload.get("source", "link"), payload.get("channel"),
                      payload.get("duration"), payload.get("playlist"))
-        return {"created": created, "skipped": skipped}
+            if not created and not skipped and invalid:
+                raise HTTPException(400, "Ungültige URL – bitte mit http(s):// angeben.")
+        return {"created": created, "skipped": skipped, "invalid": invalid}
 
     @app.get("/api/jobs")
     def list_jobs(status: str | None = None, limit: int = Query(500, ge=1, le=2000)):
         return db.list_jobs(status=status, limit=limit)
+
+    @app.post("/api/jobs/clear")
+    def clear_jobs(payload: dict):
+        """Warteschlange leeren (queued+error löschen). Fertige Dateien bleiben."""
+        statuses = (payload or {}).get("statuses") or ["queued", "error"]
+        statuses = [s for s in statuses if s in ("queued", "error")]
+        if not statuses:
+            raise HTTPException(400, "Ungültiger Status – nur queued/error erlaubt.")
+        n = db.clear_jobs(statuses)
+        return {"deleted": n}
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: int):
@@ -282,7 +386,8 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         # Laufenden Download abbrechen, Zeile löschen UND Dateien von der Platte
         # entfernen (sonst läuft die kleine Root-Disk voll).
         get_worker(db).cancel(job_id)
-        _purge_job_files(job)
+        base = Path(config_mod.load(db)["download_dir"])
+        _purge_job_files(job, base)
         db.delete_job(job_id)
         return {"deleted": job_id}
 
@@ -291,16 +396,6 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         if not db.get_job(job_id):
             raise HTTPException(404, "Job nicht gefunden.")
         return {"priority": db.bump_priority(job_id)}
-
-    @app.post("/api/jobs/clear")
-    def clear_jobs(payload: dict):
-        """Warteschlange leeren (queued+error löschen). Done-Dateien bleiben."""
-        statuses = (payload or {}).get("statuses") or ["queued", "error"]
-        statuses = [s for s in statuses if s in ("queued", "error")]
-        # Laufende Downloads abbrechen, falls betroffen (nur queued/error –
-        # downloading wird nicht gelöscht, daher hier kein Cancel nötig)
-        n = db.clear_jobs(statuses)
-        return {"deleted": n}
 
     # ----------------------------------------------------------- Queue-Steuerung
 
@@ -327,7 +422,12 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
         q = ((payload or {}).get("query") or "").strip()
         if not q:
             raise HTTPException(400, "Leere Anfrage.")
-        return {"id": db.add_watch(q)}
+        if len(q) > 200:
+            raise HTTPException(400, "Suchbegriff ist zu lang (max. 200 Zeichen).")
+        existing = db.find_watch_by_query(q)
+        if existing:
+            return {"id": existing["id"], "existing": True}
+        return {"id": db.add_watch(q), "existing": False}
 
     @app.delete("/api/watch/{watch_id}")
     def del_watch(watch_id: int):
@@ -391,20 +491,14 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
     def _safe_path(rel: str) -> Path:
         """rel-Pfad sicher unter download_dir auflösen (kein Path-Traversal)."""
         base = Path(config_mod.load(db)["download_dir"]).resolve()
-        # Frühzeitige Prüfung: keine Path-Traversal-Sequenzen
-        if ".." in Path(rel).parts:
-            raise HTTPException(400, "Ungültiger Pfad (Path Traversal).")
+        if ".." in Path(rel or "").parts:
+            raise HTTPException(400, "Ungültiger Pfad.")
         target = (base / (rel or "")).resolve()
-        # Nach resolve(): Ziel muss innerhalb von base liegen
         if base != target and base not in target.parents:
             raise HTTPException(400, "Ungültiger Pfad.")
+        if ".staging" in target.relative_to(base).parts:
+            raise HTTPException(400, "Staging-Ordner ist nicht zugänglich.")
         return target
-
-    def _dir_size(p: Path) -> int:
-        try:
-            return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
-        except Exception:  # noqa: BLE001
-            return 0
 
     @app.get("/api/disk")
     def disk():
@@ -442,7 +536,10 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
                 size, mtime = 0, 0
             entries.append({"name": p.name, "path": rel, "is_dir": p.is_dir(),
                             "size": size, "mtime": mtime})
-        return {"path": str(target.relative_to(base)), "entries": entries}
+        rel_target = str(target.relative_to(base))
+        if rel_target == ".":
+            rel_target = ""
+        return {"path": rel_target, "entries": entries}
 
     @app.get("/api/files/download")
     def download_file(path: str, background: BackgroundTasks):
@@ -473,30 +570,61 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
             raise HTTPException(500, f"Löschen fehlgeschlagen: {exc}") from exc
         return {"deleted": str(target)}
 
-    # ----------------------------------------------------------- Statisches UI
+    # ----------------------------------------------------------- Statisches UI / PWA
 
     if WEB_DIST.exists():
         assets = WEB_DIST / "assets"
         if assets.exists():
             app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
 
+        @app.get("/manifest.webmanifest")
+        def manifest():
+            return _dist_file("manifest.webmanifest", "application/manifest+json")
+
+        @app.get("/sw.js")
+        def service_worker():
+            # Service Worker muss vom Root-Scope ausgeliefert werden und darf
+            # nie gecacht werden, sonst bleiben alte Versionen hängen.
+            return _dist_file("sw.js", "text/javascript", cache="no-cache, no-store, must-revalidate")
+
+        @app.get("/icons/{name}")
+        def icon(name: str):
+            if not _ICON_NAME_RE.match(name):
+                raise HTTPException(404, "Nicht gefunden.")
+            media = "image/svg+xml" if name.endswith(".svg") else "image/png"
+            return _dist_file(f"icons/{name}", media, cache="public, max-age=604800")
+
+        @app.get("/apple-touch-icon.png")
+        def apple_touch_icon():
+            return _dist_file("apple-touch-icon.png", "image/png", cache="public, max-age=604800")
+
         @app.get("/favicon.svg")
         @app.get("/favicon.ico")
         def favicon():
-            f = WEB_DIST / "favicon.svg"
-            if f.exists():
-                return FileResponse(str(f), media_type="image/svg+xml",
-                                    headers={"Cache-Control": "public, max-age=86400"})
-            raise HTTPException(404, "Kein Favicon.")
+            return _dist_file("favicon.svg", "image/svg+xml", cache="public, max-age=86400")
+
+        def _index_response() -> FileResponse:
+            # no-cache: der Browser soll die aktuelle UI holen (Assets sind
+            # gehasht, dürfen lange cachen – nur das HTML muss frisch sein).
+            return _dist_file("index.html", "text/html")
 
         @app.get("/")
         def index():
-            # no-cache: der Browser soll die aktuelle UI holen (Assets sind
-            # gehasht, dürfen lange cachen – nur das HTML muss frisch sein).
-            return FileResponse(
-                str(WEB_DIST / "index.html"),
-                headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
-            )
+            return _index_response()
+
+        @app.get("/{full_path:path}")
+        def spa_fallback(full_path: str):
+            """SPA-Fallback für Deep-Links; API- und Asset-Pfade bleiben 404."""
+            if full_path == "api" or full_path.startswith("api/"):
+                raise HTTPException(404, "Nicht gefunden.")
+            if full_path:
+                base = WEB_DIST.resolve()
+                candidate = (base / full_path).resolve()
+                if base in candidate.parents and candidate.is_file():
+                    return FileResponse(str(candidate))
+                if "." in Path(full_path).name:
+                    raise HTTPException(404, "Nicht gefunden.")
+            return _index_response()
 
     return app
 

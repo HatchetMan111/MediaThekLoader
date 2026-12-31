@@ -1,73 +1,88 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  🎬 MediathekLoader – One-Click-Installer (Proxmox VE)
-#  https://github.com/HatchetMan111/MediathekLoader
+#  MediathekLoader - Proxmox VE One-Click-Installer
+#  Repo: https://github.com/HatchetMan111/MediaThekLoader
 #
-#  Lokaler Downloader für die öffentliche Mediathek (ARD, ZDF, Arte, …):
-#  Mediathek durchsuchen oder direkte URL einfügen, Film für Film / Folge für
-#  Folge herunterladen – per yt-dlp + ffmpeg, vollständig lokal auf dem LXC.
-#  Fertige Dateien lassen sich über die Web-UI erneut auf den eigenen PC laden.
+#  Lokaler Downloader fuer die oeffentliche Mediathek (ARD, ZDF, Arte, ...):
+#  Mediathek durchsuchen oder direkte URL einfuegen, Film fuer Film / Folge
+#  fuer Folge herunterladen - per yt-dlp + ffmpeg, vollstaendig lokal auf dem LXC.
+#  Fertige Dateien lassen sich ueber die Web-UI erneut auf den eigenen PC laden.
 #
-#  Architektur im Container: natives Python 3 (FastAPI + uvicorn) + SQLite +
-#  React/Vite-Frontend (Build einmalig beim Install, danach statisch) +
-#  ein systemd-Service für API + Download-Worker. Kein Docker nötig.
+#  Architektur im Container: Python 3 (FastAPI + uvicorn) + SQLite +
+#  React/Vite-Frontend (Build beim Install, danach statisch) + ein
+#  systemd-Service fuer API + Download-Worker. Kein Docker noetig.
 #
 #  Installation (auf dem Proxmox-Host als root):
-#    bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/MediathekLoader/main/install/mediathekloader.sh)"
+#    bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/MediaThekLoader/master/install/mediathekloader.sh)"
 #
-#  Mit Optionen (direkt hinter dem schließenden Anführungszeichen):
-#    ... " --id 250 --memory 2048 --cores 2
+#  Mit Optionen (direkt hinter dem schliessenden Anfuehrungszeichen):
+#    ... " --id 250 --memory 2048 --cores 2 --non-interactive
 #
 #  Update / Status / Deinstall / Debug:
 #    ... " --update | --status | --uninstall | --debug
 #
 #  Hinweis: Die Web-UI bindet an 0.0.0.0 und hat KEINE Authentifizierung.
-#  Wer den Port aus dem LAN erreichbar macht, legt eine öffentliche
-#  Download-Schnittstelle frei. Hinter Firewall belassen.
+#  Nicht aus dem Internet erreichbar machen - nur im LAN hinter Firewall.
 # =============================================================================
 
 set -Eeuo pipefail
 
-# ⚠️ PRÜFUNG: Muss AUF DEM PROXMOX-HOST laufen, nicht im Container!
+# Muss AUF DEM PROXMOX-HOST laufen, nicht im Container.
 if [ -f /run/systemd/container ] || [ -f /.dockerenv ] || grep -q "container=lxc" /proc/1/environ 2>/dev/null; then
-    echo "✗ FEHLER: Dieser Installer muss AUF DEM PROXMOX-HOST laufen, NICHT im Container!" >&2
+    echo "FEHLER: Dieser Installer muss AUF DEM PROXMOX-HOST laufen, NICHT im Container!" >&2
     echo "  Du bist gerade in einem Container (LXC/Docker)." >&2
-    echo "  Führe den Installer auf dem Proxmox-Host aus:" >&2
-    echo "    bash -c \"\$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/MediathekLoader/main/install/mediathekloader.sh)\"" >&2
+    echo "  Fuehre den Installer auf dem Proxmox-Host aus (siehe --help)." >&2
     exit 1
 fi
 
-# ── Defaults ────────────────────────────────────────────────────────────────
-APP_NAME="mediathekloader"
-CT_HOSTNAME="mediathekloader"
-REPO_URL="https://github.com/HatchetMan111/MediathekLoader.git"
-RAW_URL="https://raw.githubusercontent.com/HatchetMan111/MediathekLoader/main/install/mediathekloader.sh"
-ONE_LINER="bash -c \"\$(wget -qLO - ${RAW_URL})\""
-APP_PORT="8780"
+# ---- Konstanten -------------------------------------------------------------
+APP_NAME="MediathekLoader"
+APP_SLUG="mediathekloader"
+REPO_OWNER="HatchetMan111"
+REPO_NAME="MediaThekLoader"
+REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
+REPO_BRANCH="master"
+RAW_ROOT="https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}"
+RAW_URL="${RAW_ROOT}/install/mediathekloader.sh"
+APP_PORT_DEFAULT="8780"
+INSTALL_DIR="/opt/mediathekloader"
+SERVICE_NAME="mediathekloader"
 DEFAULT_CORES=2
 DEFAULT_RAM=2048
 DEFAULT_SWAP=512
 DEFAULT_DISK=16
+DEFAULT_OS="debian"
+DEFAULT_OS_VERSION="13"
+LOG_FILE="/tmp/mediathekloader-install.log"
 
-CT_ID=""
-CT_STORAGE=""
-CT_BRIDGE="vmbr0"
-CT_IP=""
-CT_TEMPLATE=""
-WEB_PORT="$APP_PORT"
-MODE="install"
-DEBUG=0
-ASSUME_YES=0
-
-CT_CORES="${CT_CORES:-$DEFAULT_CORES}"
-CT_MEMORY="${CT_MEMORY:-$DEFAULT_RAM}"
-CT_SWAP="${CT_SWAP:-$DEFAULT_SWAP}"
-CT_ROOTFS="${CT_ROOTFS:-$DEFAULT_DISK}"
-UNPRIVILEGED="${UNPRIVILEGED:-1}"
+# ---- Zustand ----------------------------------------------------------------
+CTID="${CTID:-}"
+CT_HOSTNAME="${CT_HOSTNAME:-$APP_SLUG}"
+CPU="${CPU:-$DEFAULT_CORES}"
+RAM="${RAM:-$DEFAULT_RAM}"
+SWAP="${SWAP:-$DEFAULT_SWAP}"
+DISK="${DISK:-$DEFAULT_DISK}"
+UNPRIV="${UNPRIV:-1}"
+BRIDGE="${BRIDGE:-vmbr0}"
+STATIC_IP="${STATIC_IP:-}"
+GATEWAY="${GATEWAY:-}"
+CT_PASSWORD="${CT_PASSWORD:-}"
+STORAGE="${STORAGE:-}"
+TEMPLATE_STORAGE="${TEMPLATE_STORAGE:-}"
+WEB_PORT="${APP_PORT:-$APP_PORT_DEFAULT}"
 TZ_NAME="${TZ:-Europe/Berlin}"
-LOG_FILE="/tmp/${APP_NAME}-install.log"
+ACTION="install"
+NON_INTERACTIVE=0
+ASSUME_YES=0
+FORCE=0
+DEBUG=0
+CURRENT_STAGE="Initialisierung"
+CT_IP=""
+TEMPLATE_VOLID=""
 STAGE_DIR=""
+WORK_DIR=""
 
+# ---- Ausgabe / Logging ------------------------------------------------------
 if [ -t 1 ]; then
   C_RESET=$'\033[0m'; C_INFO=$'\033[34m'; C_OK=$'\033[32m'
   C_WARN=$'\033[33m'; C_ERR=$'\033[31m'; C_BOLD=$'\033[1m'
@@ -75,435 +90,887 @@ else
   C_RESET=""; C_INFO=""; C_OK=""; C_WARN=""; C_ERR=""; C_BOLD=""
 fi
 
-msg_info() { echo "${C_INFO}ℹ${C_RESET} $*"; }
-msg_ok()   { echo "${C_OK}✓${C_RESET} $*"; }
-# Warnungen/Fehler IMMER auf stderr – sonst verschmutzen sie $(...)-Captures
-# (z. B. existing="$(find_ct_by_hostname)" / storage="$(pick_storage)").
-msg_warn() { echo "${C_WARN}!${C_RESET} $*" >&2; }
-msg_error(){ echo "${C_ERR}✗${C_RESET} $*" >&2; }
+# Nur Klartext ins Log (ohne Farbcodes), damit Fehlerberichte lesbar bleiben.
+_log() {
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+msg_info() { echo "${C_INFO}i${C_RESET} $*"; _log "[INFO] $*"; }
+msg_ok()   { echo "${C_OK}+${C_RESET} $*"; _log "[ OK ] $*"; }
+# Warnungen/Fehler IMMER auf stderr - sonst verschmutzen sie $(...)-Captures.
+msg_warn() { echo "${C_WARN}!${C_RESET} $*" >&2; _log "[WARN] $*"; }
+msg_error(){ echo "${C_ERR}x${C_RESET} $*" >&2; _log "[FAIL] $*"; }
 die()      { msg_error "$*"; exit 1; }
 
 header() {
-  local line="────────────────────────────────────────────────────────────"
-  echo "${C_BOLD}${C_INFO}╭${line:0:58}╮${C_RESET}"
-  echo "${C_BOLD}${C_INFO}│ 🎬  ${APP_NAME} – Proxmox VE Installer                  │${C_RESET}"
-  echo "${C_BOLD}${C_INFO}│     Lokaler Downloader für die öffentliche Mediathek   │${C_RESET}"
-  echo "${C_BOLD}${C_INFO}╰${line:0:58}╯${C_RESET}"
+  echo
+  echo "${C_BOLD}${C_INFO}  ${APP_NAME} - Proxmox VE Installer${C_RESET}"
+  echo "${C_INFO}  Lokaler Downloader fuer die oeffentliche Mediathek${C_RESET}"
   echo
 }
 
+cleanup() {
+  rm -rf "${STAGE_DIR:-}" "${WORK_DIR:-}" 2>/dev/null || true
+}
+trap cleanup EXIT
+
 on_error() {
-  local ec=$1 line=$2 cmd=$3 f=1
-  msg_error "Installationsfehler – Exit-Code ${ec} in Zeile ${line}"
-  msg_error "Fehlgeschlagener Befehl: ${cmd}"
-  while (( f < ${#FUNCNAME[@]} )); do
-    msg_error "  ↳ ${FUNCNAME[$f]}() @ ${BASH_SOURCE[$((f-1))]:-?}:${BASH_LINENO[$((f-1))]:-?}"
-    f=$((f+1))
-  done
+  local ec=$1 line=$2 cmd=$3
+  {
+    echo
+    echo "==================== FEHLER ===================="
+    printf 'Exit-Code : %s\n' "$ec"
+    printf 'Zeile     : %s\n' "$line"
+    printf 'Befehl    : %s\n' "$cmd"
+    printf 'Phase     : %s\n' "$CURRENT_STAGE"
+    printf 'CTID      : %s\n' "${CTID:-<noch nicht gesetzt>}"
+    echo "================================================"
+  } >&2
+  _log "[FAIL] Exit $ec in Zeile $line: $cmd (Phase: $CURRENT_STAGE, CTID: ${CTID:-})"
   if [ -f "$LOG_FILE" ]; then
-    msg_info "Letzte Logzeilen (${LOG_FILE}):"
-    tail -n 15 "$LOG_FILE" | sed 's/^/    /' >&2 || true
+    echo "Letzte Logzeilen (${LOG_FILE}):" >&2
+    tail -n 20 "$LOG_FILE" | sed 's/^/    /' >&2 || true
   fi
-  if [ -n "${CT_ID:-}" ] && pct status "$CT_ID" &>/dev/null; then
-    msg_info "Container-Logs (Setup + Service):"
-    pct exec "$CT_ID" -- sh -c '
-        tail -n 40 /var/log/mediathekloader-setup.log 2>/dev/null
+  if [ -n "${CTID:-}" ] && command -v pct >/dev/null 2>&1 && pct status "$CTID" &>/dev/null; then
+    echo "Container-Logs (Setup + Service):" >&2
+    pct exec "$CTID" -- sh -c '
+        tail -n 40 /var/log/mediathekloader-setup.log 2>/dev/null || true
         echo "--- systemctl status mediathekloader ---"
-        systemctl status mediathekloader --no-pager 2>/dev/null | head -n 12
+        systemctl status mediathekloader --no-pager 2>/dev/null | head -n 12 || true
         echo "--- journalctl -u mediathekloader ---"
-        journalctl -u mediathekloader --no-pager 2>/dev/null | tail -n 20
+        journalctl -u mediathekloader --no-pager 2>/dev/null | tail -n 20 || true
     ' 2>/dev/null | sed 's/^/    /' >&2 || true
-    msg_info "Container ${CT_ID} wurde NICHT gelöscht – Inspektion: pct enter ${CT_ID}"
-    msg_info "Aufräumen: pct stop ${CT_ID} && pct destroy ${CT_ID} --purge"
+    msg_info "Container ${CTID} wurde NICHT geloescht - Inspektion: pct enter ${CTID}"
+    msg_info "Aufraeumen: pct stop ${CTID} && pct destroy ${CTID} --purge"
   fi
-  msg_info "Vollständiges Log: ${LOG_FILE}"
-  msg_info "Neu ausführen mit vollem bash -x-Trace:  ${ONE_LINER} --debug"
+  msg_info "Vollstaendiges Log: ${LOG_FILE}"
+  msg_info "Erneut mit vollem Trace:  bash -c \"\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})\" -- --debug"
   exit "$ec"
 }
+trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
 usage() {
-  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
-  exit 0
+  cat <<EOF
+${APP_NAME}-Installer fuer Proxmox VE
+
+Aufruf (auf dem Proxmox-Host als root):
+  bash -c "\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})" -- [Optionen]
+
+Optionen:
+  --id <id>, -ctid <id>   Container-ID (Default: naechste freie ID)
+  --hostname <name>       Hostname (Default: ${APP_SLUG})
+  --cores <n>             vCPU-Kerne (Default: ${DEFAULT_CORES})
+  --memory <mb>           RAM in MB (Default: ${DEFAULT_RAM})
+  --swap <mb>             Swap in MB (Default: ${DEFAULT_SWAP})
+  --rootfs <gb>           Disk-Groesse in GB (Default: ${DEFAULT_DISK})
+  --bridge <br>           Netzwerk-Bridge (Default: vmbr0)
+  --ip <cidr>             Statische IP inkl. Praefixlaenge (z. B. 192.168.1.50/24)
+  --port <port>           Web-Port im Container (Default: ${APP_PORT_DEFAULT})
+  --storage <name>        Ziel-Storage fuer das Rootfs
+  --template-storage <s>  Storage fuer das Debian-Template
+  --update                Vorhandene Installation aktualisieren
+  --status                Zustand der Installation anzeigen
+  --uninstall             Container inkl. Downloads loeschen (fragt nach)
+  --force                 Bestehenden Container ignorieren und neu anlegen
+  --non-interactive       Keine Rueckfragen, Defaults/Umgebungsvariablen nutzen
+  --yes, -y               Rueckfragen automatisch mit ja beantworten
+  --debug                 Bash-Trace (set -x) bei Fehlern
+  -h, --help              Diese Hilfe
+
+Umgebungsvariablen: CTID CPU RAM SWAP DISK UNPRIV BRIDGE STATIC_IP GATEWAY
+                    STORAGE TEMPLATE_STORAGE CT_PASSWORD APP_PORT TZ
+EOF
 }
 
+# ---- Argumente --------------------------------------------------------------
+# `bash -c "$(wget ...)" --id 150` setzt $0 auf "--id" (und $1 auf "150").
+# `bash -c "$(wget ...)" -- --update` setzt $0 auf "--" und $1 auf "--update".
+# Copy-Paste kann Anfuehrungszeichen hinterlassen - die werden uebergangen.
 parse_args() {
-  local -a args=("$@")
-  if [[ "${0:0:1}" == "-" ]]; then
-    args=("$0" "$@")
+  local -a args=()
+  if [[ "$0" == -* && "$0" != "--" ]]; then
+    args+=("$0")
   fi
-  if [[ "${args[0]:-}" == "--" ]]; then
-    args=("${args[@]:1}")
-  fi
+  args+=("$@")
 
-  while [[ ${#args[@]} -gt 0 ]]; do
-    case "${args[0]}" in
-      --id|-ctid)   CT_ID="${args[1]}"; args=("${args[@]:2}") ;;
-      --hostname)   CT_HOSTNAME="${args[1]}"; args=("${args[@]:2}") ;;
-      --storage)    CT_STORAGE="${args[1]}"; args=("${args[@]:2}") ;;
-      --cores)      CT_CORES="${args[1]}"; args=("${args[@]:2}") ;;
-      --memory)     CT_MEMORY="${args[1]}"; args=("${args[@]:2}") ;;
-      --swap)       CT_SWAP="${args[1]}"; args=("${args[@]:2}") ;;
-      --rootfs)     CT_ROOTFS="${args[1]}"; args=("${args[@]:2}") ;;
-      --bridge)     CT_BRIDGE="${args[1]}"; args=("${args[@]:2}") ;;
-      --ip)         CT_IP="${args[1]}"; args=("${args[@]:2}") ;;
-      --port)       WEB_PORT="${args[1]}"; args=("${args[@]:2}") ;;
-      --update)     MODE="update"; args=("${args[@]:1}") ;;
-      --uninstall)  MODE="uninstall"; args=("${args[@]:1}") ;;
-      --status)     MODE="status"; args=("${args[@]:1}") ;;
-      --yes|-y)     ASSUME_YES=1; args=("${args[@]:1}") ;;
-      --debug)      DEBUG=1; args=("${args[@]:1}") ;;
-      --help|-h)    usage ;;
-      *)            die "Unbekannte Option: ${args[0]} (--help für Hilfe)" ;;
+  local i=0 arg val
+  while (( i < ${#args[@]} )); do
+    arg="${args[$i]}"
+    case "$arg" in
+      ""|"--"|'"'|"'"|'\"') i=$((i+1)); continue ;;
+      --id|-ctid|--hostname|--cores|--memory|--swap|--rootfs|--bridge|--ip|\
+      --port|--storage|--template-storage)
+        if (( i + 1 >= ${#args[@]} )); then
+          die "Option ${arg} braucht einen Wert (--help fuer Hilfe)."
+        fi
+        val="${args[$((i+1))]}"
+        case "$arg" in
+          --id|-ctid)        CTID="$val" ;;
+          --hostname)        CT_HOSTNAME="$val" ;;
+          --cores)           CPU="$val" ;;
+          --memory)          RAM="$val" ;;
+          --swap)            SWAP="$val" ;;
+          --rootfs)          DISK="$val" ;;
+          --bridge)          BRIDGE="$val" ;;
+          --ip)              STATIC_IP="$val" ;;
+          --port)            WEB_PORT="$val" ;;
+          --storage)         STORAGE="$val" ;;
+          --template-storage) TEMPLATE_STORAGE="$val" ;;
+        esac
+        i=$((i+2)) ;;
+      --update)          ACTION="update"; i=$((i+1)) ;;
+      --uninstall)       ACTION="uninstall"; i=$((i+1)) ;;
+      --status)          ACTION="status"; i=$((i+1)) ;;
+      --yes|-y)          ASSUME_YES=1; i=$((i+1)) ;;
+      --non-interactive) NON_INTERACTIVE=1; i=$((i+1)) ;;
+      --force)           FORCE=1; i=$((i+1)) ;;
+      --debug|-x)        DEBUG=1; set -x; i=$((i+1)) ;;
+      --help|-h)         usage; exit 0 ;;
+      *)                 msg_error "Unbekannte Option: ${arg}"; usage; exit 1 ;;
     esac
   done
+}
 
-  if [ "$DEBUG" -eq 1 ]; then
-    set -x
+# ---- Interaktion ------------------------------------------------------------
+# Eingaben kommen vom Terminal (/dev/tty), nicht vom Skript-Strom - so
+# funktioniert es auch bei `bash -c "$(wget ...)"`.
+_tty_read() {
+  local prompt=$1 __var=$2 secret=${3:-0}
+  local line=""
+  if [ -r /dev/tty ]; then
+    if [ "$secret" -eq 1 ]; then
+      printf '%s' "$prompt" >&2
+      IFS= read -rs line < /dev/tty || line=""
+      printf '\n' >&2
+    else
+      printf '%s' "$prompt" >&2
+      IFS= read -r line < /dev/tty || line=""
+    fi
+  else
+    printf '%s' "$prompt" >&2
+    IFS= read -r line || line=""
+  fi
+  printf -v "$__var" '%s' "$line"
+}
+
+ask() { # <prompt> <default> <zielvariable>
+  local prompt=$1 default=$2 __var=$3 answer=""
+  if (( NON_INTERACTIVE )) || [ ! -r /dev/tty ]; then
+    printf -v "$__var" '%s' "$default"
+    return 0
+  fi
+  if [ -n "$default" ]; then
+    _tty_read "${prompt} [${default}]: " answer
+  else
+    _tty_read "${prompt}: " answer
+  fi
+  printf -v "$__var" '%s' "${answer:-$default}"
+}
+
+ask_yes_no() { # <prompt> <default: y|n>
+  local prompt=$1 default=${2:-n} answer=""
+  if (( NON_INTERACTIVE )) || [ ! -r /dev/tty ]; then
+    [[ "$default" == "y" ]]
+    return
+  fi
+  _tty_read "${prompt} [j/N]: " answer
+  answer=${answer:-$default}
+  [[ "$answer" =~ ^[jJyY]$ ]]
+}
+
+gen_password() {
+  openssl rand -hex 12 2>/dev/null || printf '%s%s' "$(date +%s%N)" "$RANDOM" | sha256sum | cut -c1-24
+}
+
+# ---- Validierung ------------------------------------------------------------
+is_uint() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
+
+validate_number() { # <name> <wert> <min> <max>
+  local name=$1 val=$2 min=$3 max=$4
+  is_uint "$val" || die "${name} muss eine ganze Zahl sein (erhalten: '${val}')."
+  val=$((10#$val))   # fuehrende Nullen (z. B. 08) als Dezimalzahl behandeln
+  if (( val < min || val > max )); then
+    die "${name} muss zwischen ${min} und ${max} liegen (erhalten: ${val})."
   fi
 }
 
-trap 'on_error $? $LINENO "$BASH_COMMAND"' ERR
+validate_inputs() {
+  if [ -n "$CTID" ]; then
+    is_uint "$CTID" || die "Container-ID muss numerisch sein."
+    CTID=$((10#$CTID))
+    if (( CTID < 100 || CTID > 999999999 )); then
+      die "Container-ID muss zwischen 100 und 999999999 liegen."
+    fi
+  fi
+  [[ "$CT_HOSTNAME" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+    || die "Ungueltiger Hostname '${CT_HOSTNAME}' (nur a-z, 0-9, Bindestriche)."
+  validate_number "CPU-Kerne" "$CPU" 1 64
+  validate_number "RAM (MB)" "$RAM" 256 1048576
+  validate_number "Swap (MB)" "$SWAP" 0 65536
+  validate_number "Disk (GB)" "$DISK" 2 2048
+  validate_number "Port" "$WEB_PORT" 1 65535
+  CPU=$((10#$CPU)); RAM=$((10#$RAM)); SWAP=$((10#$SWAP))
+  DISK=$((10#$DISK)); WEB_PORT=$((10#$WEB_PORT))
+  case "$UNPRIV" in 0|1) ;; *) die "UNPRIV muss 0 oder 1 sein." ;; esac
+  if [ -n "$STATIC_IP" ]; then
+    [[ "$STATIC_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] \
+      || die "Statische IP bitte als CIDR angeben (z. B. 192.168.1.50/24)."
+    if [ -n "$GATEWAY" ] && ! [[ "$GATEWAY" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+      die "Gateway bitte als IPv4-Adresse angeben (z. B. 192.168.1.1)."
+    fi
+  fi
+}
 
 require_host_prereqs() {
-  local missing=()
+  if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+    die "Bitte als root auf dem Proxmox-Host ausfuehren."
+  fi
+  local missing=() tool
   for tool in pct pveam pvesm pvesh; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
   done
   if (( ${#missing[@]} > 0 )); then
     msg_error "Fehlende Proxmox-Werkzeuge: ${missing[*]}"
-    msg_error "Dieser Installer muss AUF DEM PROXMOX-HOST als root ausgeführt werden."
-    msg_error "Nicht im Container, nicht per SSH im Container!"
-    die "Installiere auf dem Proxmox-Host: bash -c \"\$(wget -qLO - ${RAW_URL})\""
+    die "Dieser Installer muss AUF DEM PROXMOX-HOST laufen (nicht im Container)."
   fi
-  [ "$EUID" -eq 0 ] || die "Bitte als root auf dem Proxmox-Host ausführen."
+  command -v qm >/dev/null 2>&1 || msg_warn "qm nicht gefunden - VM-ID-Kollisionen werden nicht geprueft."
+}
+
+# ---- Proxmox-Helfer ---------------------------------------------------------
+id_in_use() {
+  local id=$1
+  pct status "$id" &>/dev/null && return 0
+  if command -v qm >/dev/null 2>&1; then
+    qm status "$id" &>/dev/null && return 0
+  fi
+  return 1
+}
+
+next_free_id() {
+  local id
+  id=$(pvesh get /cluster/nextid 2>/dev/null | tr -d '"[:space:]' || true)
+  [[ "$id" =~ ^[0-9]+$ ]] || id=100
+  id=$((10#$id))
+  while id_in_use "$id"; do
+    id=$((id + 1))
+  done
+  printf '%s\n' "$id"
+}
+
+validate_ctid_free() {
+  local id=$1
+  if id_in_use "$id"; then
+    die "ID ${id} ist bereits belegt (Container oder VM). Bitte andere ID waehlen."
+  fi
 }
 
 find_ct_by_hostname() {
-  # `pct list` enthält KEINEN Hostnamen (Spalte 2 = Status) – deshalb über
-  # `pct config` pro Container den Hostnamen prüfen.
-  # Bei mehreren Treffern (Altlasten aus Fehlversuchen) den NEUESTEN (höchste ID)
-  # zurückgeben – sonst aktualisiert man einen alten Container, während der
-  # Nutzer den neuen ansieht (UI bleibt alt!).
-  # Wichtig: kein `grep ... && echo` in Schleifen/Pipelines – mit
-  # `set -Eeuo pipefail` würde ein No-Match (Exit 1) das Skript abbrechen.
+  # `pct list` enthaelt KEINEN Hostnamen - deshalb ueber `pct config` pruefen.
+  # Bei mehreren Treffern (Altlasten aus Fehlversuchen) den NEUESTEN (hoechste ID).
+  # Kein `grep | ...` unter pipefail ohne Absicherung.
   local id found="" count=0
   for id in $(pct list 2>/dev/null | awk 'NR>1 {print $1}' | sort -n); do
     if pct config "$id" 2>/dev/null | awk -F': ' '/^hostname:/{print $2}' | grep -qx "$CT_HOSTNAME"; then
-      found="$id"          # letzter = höchste ID (aufsteigend sortiert)
+      found="$id"
       count=$((count + 1))
     fi
   done
   if [ "$count" -gt 1 ]; then
-    msg_warn "Mehrere Container mit Hostname '$CT_HOSTNAME' gefunden – nutze den neuesten (CT $found)."
-    msg_warn "Tipp: alte aufräumen: pct list | grep $CT_HOSTNAME"
+    msg_warn "Mehrere Container mit Hostname '${CT_HOSTNAME}' gefunden - nutze den neuesten (CT ${found})."
   fi
   echo "$found"
 }
 
-next_free_ctid() {
-  if [ -n "$CT_ID" ]; then echo "$CT_ID"; return; fi
-  pvesh get /cluster/nextid 2>/dev/null || {
-    local max
-    max=$(pct list 2>/dev/null | awk 'NR>1 {print $1}' | sort -n | tail -1)
-    echo $(( ${max:-100} + 1 ))
-  }
-}
-
-# Bevorzugt Thin-Pools (lvmthin) statt dir-Storages: neue Container landen
-# automatisch auf dem großen Pool, nie auf der Host-Root-Platte.
-# WICHTIG: Der pvesm-Typ heißt "lvmthin" (nicht "thin")! Deshalb hier beide.
-# Interaktiv (TTY): Auswahlmenü mit freiem Speicher. Ohne TTY: Auto-Empfehlung.
+# ---- Storage-Auswahl: Thin-Pools zuerst, aber nur mit Reserve ---------------
+# Gibt NUR den gewaehlten Namen auf stdout zurueck; Menue/Infos auf stderr.
 pick_storage() {
-  if [ -n "$CT_STORAGE" ]; then echo "$CT_STORAGE"; return; fi
-  # Wichtig: KEIN -F'[[:space:]]+' – pvesm status rückt mit führenden Leerzeichen
-  # ein, wodurch ein explizites -F ein leeres erstes Feld erzeugt und alle
-  # Spalten verschiebt. Der Default-Modus von awk trimmt führenden Whitespace:
-  # $1=Name  $2=Typ (lvmthin|dir|…)  $3=Status (active|…)  $6=Available(KiB)
-  local recommended avail_kib
-  recommended="$(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && ($2=="lvmthin"||$2=="thin") {print $1; exit}')"
-  [ -n "$recommended" ] || recommended="$(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && $2=="dir" {print $1; exit}')"
-  if [ -z "$recommended" ]; then
-    msg_error "Kein aktiver Storage (Typ lvmthin/dir) gefunden. Verfügbare Storages:"
-    pvesm status 2>/dev/null | sed 's/^/    /' >&2 || true
-    die "Bitte Storage explizit angeben: --storage <name>"
+  if [ -n "$STORAGE" ]; then
+    if ! pvesm status --content rootdir 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$STORAGE"; then
+      die "Storage '${STORAGE}' existiert nicht oder unterstuetzt kein rootdir."
+    fi
+    msg_warn "Storage '${STORAGE}' explizit vorgegeben - Platz/Reserve bitte selbst pruefen."
+    echo "$STORAGE"
+    return 0
   fi
 
-  # Interaktive Auswahl nur bei Terminal (Eingabe von /dev/tty, da stdin
-  # bei `bash -c "$(wget ...)"` der Script-Strom sein kann).
-  if [ -t 0 ] && [ -r /dev/tty ]; then
-    local entries=() names=() types=() frees=()
-    local line n t a
-    while IFS='|' read -r n t a; do
-      [ -n "$n" ] || continue
-      names+=("$n"); types+=("$t"); frees+=("$a")
-    done < <(pvesm status 2>/dev/null | awk 'NR>1 && $3=="active" && ($2=="lvmthin"||$2=="thin"||$2=="dir"||$2=="lvm"||$2=="zfs"||$2=="btrfs") {print $1"|"$2"|"$6}')
-    if (( ${#names[@]} > 1 )); then
-      # ALLE Anzeige-Ausgaben auf stderr – stdout wird vom Aufrufer per
-      # $(pick_storage) eingefangen, nur der gewählte Name darf dort landen!
-      echo >&2
-      msg_info "Verfügbare Storages für den Container (Rootfs: ${CT_ROOTFS} GB):" >&2
-      local i free_gb warn
-      for i in "${!names[@]}"; do
-        free_gb=$(( frees[i] / 1048576 ))
-        warn=""
-        [ "$free_gb" -lt "$CT_ROOTFS" ] && warn=" ⚠ zu wenig Platz!"
-        if [ "${names[i]}" = "$recommended" ]; then
-          printf "  %d) %-16s (%-8s) ★ empfohlen   %sG frei%s\n" $((i+1)) "${names[i]}" "${types[i]}" "$free_gb" "$warn" >&2
+  # pvesm status: Name Type Status Total Used Available %. Header nennt Einheit
+  # (KiB oder Bytes) - danach umrechnen. Inaktive Storages ueberspringen.
+  local -a rows=()
+  mapfile -t rows < <(pvesm status --content rootdir 2>/dev/null | LC_ALL=C awk '
+    NR==1 {
+      kib = ($0 ~ /KiB/) ? 1 : 0
+      next
+    }
+    $3 != "active" { next }
+    {
+      total = $4 + 0
+      avail = $(NF-1) + 0
+      div = kib ? 1048576 : 1073741824
+      printf "%s|%s|%.1f|%.1f\n", $1, $2, total / div, avail / div
+    }')
+  if (( ${#rows[@]} == 0 )); then
+    pvesm status 2>/dev/null | sed 's/^/    /' >&2 || true
+    die "Kein aktiver Storage gefunden. Bitte explizit angeben: --storage <name>"
+  fi
+
+  local recommended="" recommended_type="" recommended_avail=""
+  local row name type total_gb avail_gb reserve fits
+  local -A row_fits
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name type total_gb avail_gb <<< "$row"
+    reserve=$(LC_ALL=C awk -v t="$total_gb" 'BEGIN { r=t*0.25; if (r<5) r=5; printf "%.1f", r }')
+    case "$type" in
+      lvmthin|thin|zfspool|btrfs)
+        fits=$(LC_ALL=C awk -v a="$avail_gb" -v d="$DISK" -v r="$reserve" \
+          'BEGIN { print (a - d >= r) ? 1 : 0 }')
+        row_fits["$name"]="$fits"
+        if [[ "$fits" == "1" ]] && { [ -z "$recommended" ] || (( $(LC_ALL=C awk -v a="$avail_gb" -v b="$recommended_avail" 'BEGIN{print (a>b)?1:0}') )); }; then
+          recommended="$name"; recommended_type="$type"
+          recommended_avail="$avail_gb"
+        fi
+        ;;
+      dir|lvm)
+        fits=$(LC_ALL=C awk -v a="$avail_gb" -v d="$DISK" 'BEGIN { print (a >= d) ? 1 : 0 }')
+        row_fits["$name"]="$fits"
+        if [[ "$fits" == "1" ]] && [ -z "$recommended" ]; then
+          recommended="$name"; recommended_type="$type"
+          recommended_avail="$avail_gb"
+        fi
+        ;;
+    esac
+  done
+
+  if [ -z "$recommended" ]; then
+    msg_error "Kein Storage hat genug freien Platz fuer ${DISK} GB (Thin-Pool zusaetzlich mit 25 %/min. 5 GB Reserve)."
+    pvesm status --content rootdir 2>/dev/null | sed 's/^/    /' >&2 || true
+    die "Bitte Platz schaffen, kleineres Disk waehlen (--rootfs) oder --storage <name> setzen."
+  fi
+
+  # Interaktives Menue nur bei Terminal; sonst Empfehlung.
+  if [ -t 0 ] && [ -r /dev/tty ] && (( ! NON_INTERACTIVE )) && (( ${#rows[@]} > 1 )); then
+    local -a names=()
+    echo >&2
+    msg_info "Verfuegbare Storages fuer den Container (Rootfs: ${DISK} GB):" >&2
+    local i idx=0 choice tries=0
+    for row in "${rows[@]}"; do
+      IFS='|' read -r name type total_gb avail_gb <<< "$row"
+      idx=$((idx + 1))
+      names+=("$name")
+      local warn="" mark="  "
+      if [ "${row_fits[$name]:-0}" != "1" ]; then
+        if [[ "$type" =~ ^(lvmthin|thin|zfspool|btrfs)$ ]]; then
+          warn=" ! zu wenig Platz/Reserve"
         else
-          printf "  %d) %-16s (%-8s)                  %sG frei%s\n" $((i+1)) "${names[i]}" "${types[i]}" "$free_gb" "$warn" >&2
+          warn=" ! zu wenig Platz"
+        fi
+      fi
+      if [ "$name" = "$recommended" ]; then
+        mark="* "
+      fi
+      printf '  %s%d) %-16s (%-8s) %6sG frei%s%s\n' \
+        "$mark" "$idx" "$name" "$type" "$avail_gb" "$warn" \
+        "$([ "$name" = "$recommended" ] && echo '  <- empfohlen')" >&2
+    done
+    local def_idx=1
+    for i in "${!names[@]}"; do
+      if [ "${names[$i]}" = "$recommended" ]; then def_idx=$((i + 1)); fi
+    done
+    while (( tries < 3 )); do
+      tries=$((tries + 1))
+      _tty_read "Auswahl [1-${#names[@]}] (Enter = ${def_idx}, Standard '${recommended}'): " choice
+      if [ -z "$choice" ]; then
+        echo "$recommended"; return 0
+      fi
+      if is_uint "$choice" && (( choice >= 1 && choice <= ${#names[@]} )); then
+        name="${names[$((choice - 1))]}"
+      else
+        name="$choice"
+      fi
+      for i in "${!names[@]}"; do
+        if [ "${names[$i]}" = "$name" ]; then
+          if [ "${row_fits[$name]:-0}" != "1" ]; then
+            msg_warn "Storage '${name}' hat nicht genug freien Platz (oder Reserve) fuer ${DISK} GB - bitte anderen waehlen."
+            continue 2
+          fi
+          echo "$name"; return 0
         fi
       done
-      local def_idx=1 choice tries=0
-      for i in "${!names[@]}"; do [ "${names[i]}" = "$recommended" ] && def_idx=$((i+1)); done
-      while (( tries < 3 )); do
-        tries=$((tries+1))
-        read -r -p "Auswahl [1-${#names[@]}] (Enter = $def_idx, Standard '$recommended'): " choice < /dev/tty || choice=""
-        if [ -z "$choice" ]; then
-          echo "$recommended"; return
-        fi
-        # Zahl?
-        if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#names[@]} )); then
-          echo "${names[choice-1]}"; return
-        fi
-        # Name direkt?
-        for i in "${!names[@]}"; do
-          if [ "${names[i]}" = "$choice" ]; then echo "$choice"; return; fi
-        done
-        msg_warn "'$choice' ist keine gültige Auswahl – bitte Nummer oder Name eingeben."
-      done
-      msg_warn "Keine gültige Auswahl – nutze Empfehlung '$recommended'."
-    elif (( ${#names[@]} == 1 )); then
-      # Nur ein Storage: kurz anzeigen, ohne Prompt
-      free_gb=$(( frees[0] / 1048576 ))
-      msg_info "Storage: ${names[0]} (${types[0]}, ${free_gb}G frei)" >&2
-    fi
+      msg_warn "'${choice}' ist keine gueltige Auswahl - bitte Nummer oder Name eingeben."
+    done
+    msg_warn "Keine gueltige Auswahl - nutze Empfehlung '${recommended}'."
+  fi
+
+  if [[ "$recommended_type" =~ ^(lvmthin|thin|zfspool|btrfs)$ ]]; then
+    msg_info "Storage automatisch gewaehlt: ${recommended} (${recommended_type}, ${recommended_avail} GB frei)" >&2
+  else
+    msg_info "Storage automatisch gewaehlt: ${recommended} (${recommended_type}, ${recommended_avail} GB frei)" >&2
   fi
   echo "$recommended"
 }
 
-pick_template() {
-  local arch ref
-  arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
-  ref="$(pveam list local 2>/dev/null \
-        | grep -oE "vztmpl/debian-1[23]-standard[^ ]*_${arch}\.tar\.zst" \
-        | sort -rV | head -1 || true)"
-  if [ -z "$ref" ]; then
-    msg_info "Kein passendes Debian-Template vorhanden – lade herunter"
-    pveam download local "debian-13-standard_${arch}.tar.zst" >/dev/null 2>&1 || true
-    ref="$(pveam list local 2>/dev/null \
-          | grep -oE "vztmpl/debian-1[23]-standard[^ ]*_${arch}\.tar\.zst" \
-          | sort -rV | head -1 || true)"
+# ---- Template-Auswahl -------------------------------------------------------
+pick_template_storage() {
+  if [ -n "$TEMPLATE_STORAGE" ]; then
+    echo "$TEMPLATE_STORAGE"; return 0
   fi
-  [ -n "$ref" ] || die "Kein Debian-Template gefunden (pveam download local …)"
-  echo "local:$ref"
+  local st
+  st=$(pvesm status --content vztmpl 2>/dev/null \
+    | awk 'NR>1 && $3=="active" {print $1; exit}')
+  [ -n "$st" ] || st="local"
+  echo "$st"
 }
 
-verify_ct_started() {
-  local id=$1 status
-  status="$(pct status "$id" 2>/dev/null | awk '{print $2}')"
-  [ "$status" = "running" ] || die "Container $id läuft nicht (Status: ${status:-unbekannt})"
-  msg_ok "Container $id läuft"
+pick_template() {
+  local arch tpl tpl_storage volid
+  CURRENT_STAGE="Template-Auswahl"
+  msg_info "Aktualisiere Template-Liste (pveam update)"
+  pveam update >/dev/null 2>&1 || msg_warn "pveam update fehlgeschlagen - nutze vorhandene Liste"
+  arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+
+  local version
+  tpl=""
+  for version in "$DEFAULT_OS_VERSION" 12; do
+    tpl=$(pveam available --section system 2>/dev/null \
+      | LC_ALL=C awk -v p="^${DEFAULT_OS}-${version}-standard_" -v a="_${arch}.tar" \
+          '$2 ~ p && index($2, a) {print $2}' \
+      | sort -V | tail -n1)
+    [ -n "$tpl" ] && break
+  done
+  [ -n "$tpl" ] || die "Kein Debian-Template (${arch}) verfuegbar (pveam available --section system)."
+
+  tpl_storage="$(pick_template_storage)"
+  msg_info "Template: ${tpl} (Storage: ${tpl_storage})"
+
+  volid="$(pveam list "$tpl_storage" 2>/dev/null | LC_ALL=C awk -v b="$tpl" '
+    {
+      line = $0
+      sub(/^.*\//, "", line)
+      sub(/[[:space:]].*$/, "", line)
+      if (line == b) { print $1; exit }
+    }')" || true
+  if [ -z "$volid" ]; then
+    msg_info "Lade Template ${tpl} nach ${tpl_storage}"
+    if ! pveam download "$tpl_storage" "$tpl" >/dev/null 2>&1; then
+      msg_warn "pveam download meldete einen Fehler - pruefe, ob das Template bereits vorhanden ist."
+    fi
+    volid="$(pveam list "$tpl_storage" 2>/dev/null | LC_ALL=C awk -v b="$tpl" '
+      {
+        line = $0
+        sub(/^.*\//, "", line)
+        sub(/[[:space:]].*$/, "", line)
+        if (line == b) { print $1; exit }
+      }')" || true
+  fi
+  [ -n "$volid" ] || die "Template ${tpl} nicht in '${tpl_storage}' gefunden (pveam list ${tpl_storage})."
+  # Kein doppeltes vztmpl:-Prefix: pveam list liefert bereits die Vol-ID.
+  case "$volid" in
+    *:vztmpl/*) ;;
+    vztmpl/*) volid="${tpl_storage}:${volid}" ;;
+    *) volid="${tpl_storage}:vztmpl/${volid}" ;;
+  esac
+  TEMPLATE_VOLID="$volid"
+  msg_ok "Template bereit: ${TEMPLATE_VOLID}"
+}
+
+# ---- Container-Start / Netz -------------------------------------------------
+container_running() {
+  local id="${1:-$CTID}" st
+  st=$(pct status "$id" 2>/dev/null) || return 1
+  [[ "$st" == *running* ]]
+}
+
+wait_for_container() {
+  local i
+  CURRENT_STAGE="Container-Start"
+  for ((i = 1; i <= 60; i++)); do
+    container_running && break
+    sleep 1
+  done
+  container_running || die "Container ${CTID} laeuft nach 60 s nicht."
+
+  for ((i = 1; i <= 90; i++)); do
+    CT_IP=$(pct exec "$CTID" -- ip -4 -o addr show dev eth0 2>/dev/null \
+      | awk '{print $4}' | cut -d/ -f1 | head -n1 || true)
+    if [ -z "$CT_IP" ]; then
+      CT_IP=$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}' || true)
+    fi
+    [ -n "$CT_IP" ] && break
+    sleep 1
+  done
+  [ -n "$CT_IP" ] || die "Container ${CTID} hat keine IPv4-Adresse erhalten (DHCP/Netz pruefen)."
+  msg_ok "Container ${CTID} laeuft (IP: ${CT_IP})"
 }
 
 wait_ct_network() {
-  local id=$1
-  for _ in $(seq 1 30); do
-    if pct exec "$id" -- getent hosts deb.debian.org >/dev/null 2>&1; then
+  local i
+  for i in $(seq 1 60); do
+    if pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1; then
       msg_ok "Netz im Container erreichbar"
       return 0
     fi
     sleep 2
   done
-  die "Container $id bekommt keinen Netzwerkzugang (DNS/DHCP prüfen)"
+  die "Container ${CTID} bekommt keinen Netzwerkzugang (DNS/DHCP pruefen)."
 }
 
-do_status() {
-  local id ip
-  id="$(find_ct_by_hostname)"
-  if [ -z "$id" ]; then msg_warn "Kein Container '$CT_HOSTNAME' vorhanden"; exit 0; fi
-  echo "Container: $id"
-  pct status "$id" || true
-  ip="$(pct exec "$id" -- hostname -I 2>/dev/null | awk '{print $1}')"
-  echo "IP: ${ip:-unbekannt}"
-  echo "Web-UI: http://${ip:-<ip>}:$WEB_PORT"
-  pct exec "$id" -- systemctl is-active mediathekloader 2>/dev/null || true
-}
-
-do_uninstall() {
-  local id
-  id="$(find_ct_by_hostname)"
-  [ -n "$id" ] || die "Kein Container '$CT_HOSTNAME' vorhanden"
-  if [ "$ASSUME_YES" -ne 1 ]; then
-    read -r -p "Container $id ($APP_NAME) wirklich löschen? [j/N] " reply
-    case "$reply" in j|ja|J|Ja|YES|yes|y) ;; *) echo "Abbruch."; exit 0 ;; esac
-  fi
-  pct stop "$id" >/dev/null 2>&1 || true
-  pct destroy "$id" || die "Container $id konnte nicht gelöscht werden"
-  msg_ok "Container $id gelöscht"
-}
-
-do_install() {
-  local existing ctid storage template
-  existing="$(find_ct_by_hostname)"
-  if [ -n "$existing" ]; then
-    msg_info "Container '$CT_HOSTNAME' existiert bereits ($existing) – Update-Modus"
-    MODE="update"
-    CT_ID="$existing"
-  fi
-
-  ctid="${CT_ID:-$(next_free_ctid)}"
-  CT_ID="$ctid"
-  storage="$(pick_storage)"
-  [ -n "$storage" ] || die "Storage-Erkennung lieferte leeren Namen – bitte --storage <name> setzen"
-  template="${CT_TEMPLATE:-$(pick_template)}"
-
-  if [ "$MODE" = "update" ]; then
-    msg_info "Aktualisiere Container $ctid"
-  else
-    msg_info "Erstelle Container $ctid (Storage: $storage)"
-    pct create "$ctid" "$template" \
-      --hostname "$CT_HOSTNAME" \
-      --cores "$CT_CORES" \
-      --memory "$CT_MEMORY" \
-      --swap "$CT_SWAP" \
-      --rootfs "${storage}:${CT_ROOTFS}" \
-      --net0 "name=eth0,bridge=${CT_BRIDGE},ip=${CT_IP:-dhcp},firewall=0" \
-      --features "nesting=1,keyctl=1" \
-      --unprivileged "$UNPRIVILEGED" \
-      --onboot 1 \
-      --start 1 \
-      --description "${APP_NAME} – Downloader für die öffentliche Mediathek (Web-UI auf Port ${WEB_PORT})" \
-      --tags "mediathekloader" || die "pct create fehlgeschlagen"
-    msg_ok "Container $ctid erstellt"
-  fi
-
-  verify_ct_started "$ctid"
-  wait_ct_network "$ctid"
-
-  msg_info "Lade Skripte"
+# ---- Quellen in den Container bringen --------------------------------------
+push_sources() {
+  CURRENT_STAGE="Quellen laden"
   STAGE_DIR="$(mktemp -d)"
-  stage="$STAGE_DIR"
-  trap 'rm -rf "${STAGE_DIR:-}"' EXIT
 
-  local ok=0
-  for base in "https://raw.githubusercontent.com/HatchetMan111/MediathekLoader/main" \
-              "https://cdn.jsdelivr.net/gh/HatchetMan111/MediathekLoader@main"; do
-    if wget -qLO "$stage/inner.sh" "$base/install/mediathekloader-inner.sh" 2>/dev/null; then
+  msg_info "Lade Installer-Skript"
+  local ok=0 base
+  for base in "$RAW_ROOT" \
+              "https://cdn.jsdelivr.net/gh/${REPO_OWNER}/${REPO_NAME}@${REPO_BRANCH}"; do
+    if wget --no-cache --no-cookies -qLO "$STAGE_DIR/inner.sh" "$base/install/mediathekloader-inner.sh" 2>/dev/null; then
       ok=1; break
     fi
   done
-  [ "$ok" -eq 1 ] || die "Konnte mediathekloader-inner.sh nicht von GitHub laden"
-  grep -q "MEDIATHEKLOADER-INNER-VERSION" "$stage/inner.sh" \
-    || die "Inner-Skript ohne Versions-Marker – CDN-Lag? Bitte erneut versuchen."
+  [ "$ok" -eq 1 ] || die "Konnte mediathekloader-inner.sh nicht von GitHub laden."
+  grep -q "MEDIATHEKLOADER-INNER-VERSION" "$STAGE_DIR/inner.sh" \
+    || die "Inner-Skript ohne Versions-Marker - CDN-Lag? Bitte erneut versuchen."
 
-  local tarball="$stage/src.tar.gz"
+  msg_info "Lade Quellcode (${REPO_BRANCH})"
+  local tarball="$STAGE_DIR/src.tar.gz"
   ok=0
-  for base in "https://codeload.github.com/HatchetMan111/MediathekLoader/tar.gz/refs/heads/main" \
-              "https://github.com/HatchetMan111/MediathekLoader/archive/refs/heads/main.tar.gz"; do
-    if wget -qO "$tarball" "$base" 2>/dev/null; then ok=1; break; fi
+  for base in "https://codeload.github.com/${REPO_OWNER}/${REPO_NAME}/tar.gz/refs/heads/${REPO_BRANCH}" \
+              "https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${REPO_BRANCH}.tar.gz"; do
+    if wget --no-cache --no-cookies -qO "$tarball" "$base" 2>/dev/null; then ok=1; break; fi
   done
-  [ "$ok" -eq 1 ] || die "Konnte Quellcode nicht von GitHub laden"
+  [ "$ok" -eq 1 ] || die "Konnte Quellcode nicht von GitHub laden."
 
-  msg_info "Übertrage Dateien in Container $ctid"
-  local work
-  work="$(mktemp -d)"
-  tar -xzf "$tarball" -C "$work" --strip-components=1 || die "Entpacken fehlgeschlagen"
-  rm -rf "$work/.git"
-  [ -d "$work/src" ] || die "Entpackter Tarball ohne src/ – falsches Repo/Branch?"
+  WORK_DIR="$(mktemp -d)"
+  tar -xzf "$tarball" -C "$WORK_DIR" --strip-components=1 || die "Entpacken fehlgeschlagen."
+  rm -rf "$WORK_DIR/.git"
+  [ -d "$WORK_DIR/src" ] || die "Entpackter Tarball ohne src/ - falsches Repo/Branch?"
 
-  # Alles als EINEN Tarball in den Container schieben und dort entpacken.
-  # (Einzel-`pct push` von Verzeichnissen legt diese teils als Dateien ab,
-  # was `cp` im Inner-Skript zerschiesst.)
-  local app_tar="$stage/app.tar.gz"
-  tar -czf "$app_tar" -C "$work" src web systemd scripts requirements.txt || die "App-Tarball fehlgeschlagen"
-  pct push "$ctid" "$app_tar" /root/mediathekloader-app.tar.gz --perms 0644 >/dev/null
-  pct exec "$ctid" -- mkdir -p /root/mediathekloader-src >/dev/null
-  pct exec "$ctid" -- tar -xzf /root/mediathekloader-app.tar.gz -C /root/mediathekloader-src >/dev/null
-  pct push "$ctid" "$stage/inner.sh" /root/mediathekloader-inner.sh --perms 0700 >/dev/null
+  msg_info "Uebertrage Dateien in Container ${CTID}"
+  local app_tar="$STAGE_DIR/app.tar.gz"
+  tar -czf "$app_tar" -C "$WORK_DIR" src web systemd scripts requirements.txt \
+    || die "App-Tarball fehlgeschlagen."
+  pct push "$CTID" "$app_tar" /root/mediathekloader-app.tar.gz --perms 0644 >/dev/null
+  pct exec "$CTID" -- mkdir -p /root/mediathekloader-src >/dev/null
+  pct exec "$CTID" -- rm -rf /root/mediathekloader-src/* >/dev/null 2>&1 || true
+  pct exec "$CTID" -- tar -xzf /root/mediathekloader-app.tar.gz -C /root/mediathekloader-src >/dev/null
+  pct push "$CTID" "$STAGE_DIR/inner.sh" /root/mediathekloader-inner.sh --perms 0700 >/dev/null
+}
 
-  msg_info "Führe Installation im Container aus"
-  LOG_FILE="${LOG_FILE:-/tmp/mediathekloader-install.log}"
-  if ! pct exec "$ctid" -- env \
+run_inner() {
+  CURRENT_STAGE="App-Installation"
+  msg_info "Fuehre Installation im Container aus"
+  if ! pct exec "$CTID" -- env \
+      APP_DIR="$INSTALL_DIR" \
       APP_PORT="$WEB_PORT" \
       TZ="$TZ_NAME" \
-      bash -c "set -o pipefail; bash /root/mediathekloader-inner.sh 2>&1 | tee /var/log/mediathekloader-setup.log"
-  then
-    msg_error "Inneres Skript fehlgeschlagen – Details siehe oben"
-    [ "$DEBUG" -eq 1 ] || msg_error "Erneut mit --debug starten für bash -x"
+      bash -c "set -o pipefail; bash /root/mediathekloader-inner.sh 2>&1 | tee /var/log/mediathekloader-setup.log" \
+      2>&1 | tee -a "$LOG_FILE"; then
+    msg_error "Inneres Skript fehlgeschlagen - Details siehe Ausgabe oben."
+    [ "$DEBUG" -eq 1 ] || msg_error "Erneut mit --debug starten fuer bash -x."
     exit 1
   fi
+}
 
-  verify_installation "$ctid"
+# ---- Verifikation -----------------------------------------------------------
+verify_installation() {
+  local id=$1 i code=""
+  CURRENT_STAGE="Verifikation"
+  msg_info "Verifiziere Installation"
 
-  local ip
-  ip="$(pct exec "$ctid" -- hostname -I 2>/dev/null | awk '{print $1}')"
-  local url="http://${ip:-<container-ip>}:$WEB_PORT"
+  local active=0
+  for ((i = 1; i <= 30; i++)); do
+    if pct exec "$id" -- systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+      active=1; break
+    fi
+    sleep 2
+  done
+  if (( active )); then
+    msg_ok "Service ${SERVICE_NAME} ist aktiv"
+  else
+    msg_error "Service ${SERVICE_NAME} laeuft nicht"
+    pct exec "$id" -- journalctl -u "$SERVICE_NAME" -n 50 --no-pager >&2 || true
+    die "Verifikation fehlgeschlagen"
+  fi
+
+  for ((i = 1; i <= 60; i++)); do
+    code="$(pct exec "$id" -- curl -s -o /dev/null -w '%{http_code}' -m 4 "http://127.0.0.1:${WEB_PORT}/api/health" 2>/dev/null || true)"
+    [ "$code" = "200" ] && break
+    sleep 2
+  done
+  if [ "$code" = "200" ]; then
+    msg_ok "Web-UI antwortet (HTTP 200 auf Port ${WEB_PORT})"
+  else
+    msg_error "Web-UI antwortet nicht (HTTP ${code:-keine Antwort})"
+    pct exec "$id" -- systemctl status "$SERVICE_NAME" --no-pager -l >&2 || true
+    pct exec "$id" -- journalctl -u "$SERVICE_NAME" -n 100 --no-pager >&2 || true
+    pct exec "$id" -- ss -ltnp >&2 || true
+    die "Verifikation fehlgeschlagen"
+  fi
+
+  if pct exec "$id" -- systemctl is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
+    msg_ok "Service ist fuer Autostart aktiviert (reboot-sicher)"
+  else
+    msg_warn "Service ist NICHT fuer Autostart aktiviert"
+  fi
+}
+
+print_summary() {
+  local id=$1 mode=${2:-install} ip rootfs storage_info disk_info
+  ip="$(pct exec "$id" -- hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  [ -n "$ip" ] && CT_IP="$ip"
+  rootfs=$(pct config "$id" 2>/dev/null | LC_ALL=C awk -F': ' '/^rootfs/ {print $2; exit}' || true)
+  storage_info="${STORAGE:-}"
+  if [ -z "$storage_info" ] && [ -n "$rootfs" ]; then
+    storage_info="${rootfs%%:*}"
+  fi
+  disk_info=$(printf '%s\n' "$rootfs" | sed -n 's/.*size=\([^,]*\).*/\1/p')
+  [ -n "$disk_info" ] || disk_info="${DISK}G"
+
   echo
-  local bar="──────────────────────────────────────────────────────────────"
-  echo "${C_OK}${C_BOLD}╭${bar:0:62}╮${C_RESET}"
-  echo "${C_OK}${C_BOLD}│ ✅  INSTALLATION ERFOLGREICH                            │${C_RESET}"
-  echo "${C_OK}├${bar:0:62}┤${C_RESET}"
-  printf "${C_OK}│${C_RESET}  ${C_BOLD}Web-UI:${C_RESET}    %-44s ${C_OK}│${C_RESET}\n" "$url"
-  printf "${C_OK}│${C_RESET}  ${C_BOLD}API:${C_RESET}       %-44s ${C_OK}│${C_RESET}\n" "${url}/api/health"
-  printf "${C_OK}│${C_RESET}  ${C_BOLD}Container:${C_RESET} %-44s ${C_OK}│${C_RESET}\n" "$ctid ($CT_HOSTNAME)"
-  printf "${C_OK}│${C_RESET}  ${C_BOLD}Projekt:${C_RESET}   %-44s ${C_OK}│${C_RESET}\n" "github.com/HatchetMan111/MediaThekLoader"
-  echo "${C_OK}├${bar:0:62}┤${C_RESET}"
-  printf "${C_OK}│${C_RESET}  ${C_BOLD}Logs:${C_RESET}      %-44s ${C_OK}│${C_RESET}\n" "pct exec $ctid -- journalctl -u mediathekloader -n 30"
-  echo "${C_OK}${C_BOLD}╰${bar:0:62}╯${C_RESET}"
+  if [ "$mode" = "update" ]; then
+    echo "${C_OK}${C_BOLD}=== UPDATE ABGESCHLOSSEN ===${C_RESET}"
+  else
+    echo "${C_OK}${C_BOLD}=== INSTALLATION ERFOLGREICH ===${C_RESET}"
+  fi
+  echo "  Web-UI    : http://${CT_IP}:${WEB_PORT}"
+  echo "  API/Health: http://${CT_IP}:${WEB_PORT}/api/health"
+  echo "  Container : ${id} (${CT_HOSTNAME})"
+  echo "  Ressourcen: ${CPU} vCPU, ${RAM} MB RAM, ${disk_info} Disk (${storage_info:-?})"
+  echo "  Projekt   : https://github.com/${REPO_OWNER}/${REPO_NAME}"
+  echo "  Logs      : pct exec ${id} -- journalctl -u ${SERVICE_NAME} -n 30"
+  if [ -n "$CT_PASSWORD" ]; then
+    echo "  Root-PW   : ${CT_PASSWORD} (einmalig angezeigt - danach aendern: pct exec ${id} -- passwd)"
+  fi
   echo
-  echo "  ${C_BOLD}Tabs in der UI:${C_RESET}"
-  echo "    • Downloads    – Suche + URL-Queue"
-  echo "    • Top Aktuell  – kuratierte Filme (mediathekkino.de)"
-  echo "    • Vorschauliste– deine fertigen Downloads mit Postern"
-  echo "    • Dateien      – Download-Box (laden/löschen)"
-  echo "    • Abos         – Serien automatisch abonnieren"
+  echo "  Tabs in der UI:"
+  echo "    - Downloads    : Suche + URL-Queue"
+  echo "    - Top Aktuell  : kuratierte Filme (mediathekkino.de)"
+  echo "    - Vorschauliste: fertige Downloads mit Postern"
+  echo "    - Dateien      : Download-Box (laden/loeschen)"
+  echo "    - Abos         : Serien automatisch abonnieren"
+  echo "    - Einstellungen: Zielordner, Jellyfin, Poster, Worker"
+  echo
+  echo "  Update    : bash -c \"\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})\" -- --update"
+  echo "  Status    : bash -c \"\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})\" -- --status"
+  echo "  Entfernen : bash -c \"\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})\" -- --uninstall"
   echo
   msg_warn "Die Web-UI hat KEINE Authentifizierung und bindet an 0.0.0.0."
-  msg_warn "Nicht aus dem Internet erreichbar machen."
+  msg_warn "Nicht aus dem Internet erreichbar machen - nur im LAN hinter Firewall."
   echo
 }
 
-verify_installation() {
-  local id=$1
-  msg_info "Verifiziere Installation"
-
-  if ! pct exec "$id" -- systemctl is-active --quiet mediathekloader; then
-    msg_error "Service mediathekloader läuft nicht"
-    pct exec "$id" -- journalctl -u mediathekloader -n 30 --no-pager >&2 || true
-    die "Verifikation fehlgeschlagen"
+# ---- Aktionen ---------------------------------------------------------------
+do_status() {
+  CURRENT_STAGE="Status"
+  local id="${CTID:-}"
+  [ -n "$id" ] || id="$(find_ct_by_hostname)"
+  if [ -z "$id" ]; then
+    msg_warn "Kein Container '${CT_HOSTNAME}' vorhanden."
+    exit 0
   fi
-  msg_ok "Service mediathekloader ist aktiv"
+  local state="stopped" svc="inactive" ip="" code="000"
+  container_running "$id" && state="running"
+  if [ "$state" = "running" ]; then
+    if pct exec "$id" -- systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+      svc="active"
+    fi
+    ip=$(pct exec "$id" -- hostname -I 2>/dev/null | awk '{print $1}' || true)
+    if [ -n "$ip" ]; then
+      code=$(pct exec "$id" -- curl -s -o /dev/null -w '%{http_code}' -m 5 \
+        "http://127.0.0.1:${WEB_PORT}/api/health" 2>/dev/null || true)
+      [ -n "$code" ] || code="000"
+    fi
+  fi
+  echo "  Container : ${id} (${CT_HOSTNAME})"
+  echo "  Zustand   : ${state}"
+  echo "  Service   : ${svc} (${SERVICE_NAME})"
+  echo "  IP        : ${ip:-<keine>}"
+  echo "  HTTP      : ${code} -> http://${ip:-<ip>}:${WEB_PORT}/"
+  echo "  Update    : bash -c \"\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})\" -- --update"
+  echo "  Logs      : pct exec ${id} -- journalctl -u ${SERVICE_NAME} -n 50"
+}
 
-  local code="" _
-  for _ in $(seq 1 20); do
-    code="$(pct exec "$id" -- curl -s -o /dev/null -w '%{http_code}' -m 4 "http://127.0.0.1:$WEB_PORT/api/health" 2>/dev/null || true)"
-    [ "$code" = "200" ] && break
-    sleep 1
+do_uninstall() {
+  CURRENT_STAGE="Uninstall"
+  local id="${CTID:-}"
+  [ -n "$id" ] || id="$(find_ct_by_hostname)"
+  [ -n "$id" ] || die "Kein Container '${CT_HOSTNAME}' vorhanden."
+  pct status "$id" &>/dev/null || die "Container ${id} existiert nicht."
+  if [ "$ASSUME_YES" -ne 1 ]; then
+    if (( NON_INTERACTIVE )) || [ ! -r /dev/tty ]; then
+      die "Uninstall im non-interactive Modus braucht --yes."
+    fi
+    if ! ask_yes_no "Container ${id} (${APP_NAME}) inklusive aller Downloads unwiderruflich loeschen?" n; then
+      echo "Abbruch."; exit 0
+    fi
+  fi
+  if container_running "$id"; then
+    pct stop "$id" --timeout 60 >/dev/null 2>&1 || pct stop "$id" >/dev/null 2>&1 || true
+  fi
+  pct destroy "$id" --purge || die "Container ${id} konnte nicht geloescht werden."
+  msg_ok "Container ${id} entfernt."
+}
+
+update_installation() {
+  CURRENT_STAGE="Update"
+  local id=$1
+  pct status "$id" &>/dev/null || die "Container ${id} existiert nicht."
+  CTID="$id"
+  if ! container_running "$id"; then
+    msg_info "Starte gestoppten Container ${id}"
+    pct start "$id" >/dev/null
+  fi
+  wait_for_container
+  wait_ct_network
+  push_sources
+  run_inner
+  verify_installation "$CTID"
+  print_summary "$CTID" update
+  msg_ok "Update abgeschlossen."
+}
+
+interactive_setup() {
+  (( NON_INTERACTIVE )) && return 0
+  [ -r /dev/tty ] || { msg_warn "Kein Terminal - nutze Defaults."; return 0; }
+
+  local input
+  if [ -z "$CTID" ]; then
+    CTID="$(next_free_id)"
+    ask "Container-ID" "$CTID" input
+    while true; do
+      if is_uint "$input" && (( 10#$input >= 100 && 10#$input <= 999999999 )); then
+        input=$((10#$input))
+        if id_in_use "$input"; then
+          msg_warn "ID ${input} ist bereits belegt."
+        else
+          CTID="$input"; break
+        fi
+      else
+        msg_warn "Bitte eine Zahl zwischen 100 und 999999999 eingeben."
+      fi
+      ask "Container-ID" "$CTID" input
+    done
+  fi
+
+  local def_cpu="$CPU" def_ram="$RAM" def_disk="$DISK"
+  while true; do
+    ask "CPU-Kerne" "$def_cpu" CPU
+    if is_uint "$CPU" && (( 10#$CPU >= 1 && 10#$CPU <= 64 )); then CPU=$((10#$CPU)); break; fi
+    msg_warn "Bitte 1-64 eingeben."
+  done
+  while true; do
+    ask "RAM in MB" "$def_ram" RAM
+    if is_uint "$RAM" && (( 10#$RAM >= 256 && 10#$RAM <= 1048576 )); then RAM=$((10#$RAM)); break; fi
+    msg_warn "Bitte 256-1048576 eingeben."
+  done
+  while true; do
+    ask "Disk in GB" "$def_disk" DISK
+    if is_uint "$DISK" && (( 10#$DISK >= 2 && 10#$DISK <= 2048 )); then DISK=$((10#$DISK)); break; fi
+    msg_warn "Bitte 2-2048 eingeben."
   done
 
-  if [ "$code" = "200" ]; then
-    msg_ok "Web-UI antwortet (HTTP 200 auf Port $WEB_PORT)"
+  if ask_yes_no "Unprivileged Container (empfohlen)?" y; then
+    UNPRIV=1
   else
-    msg_error "Web-UI antwortet nicht (HTTP ${code:-keine Antwort})"
-    pct exec "$id" -- journalctl -u mediathekloader -n 30 --no-pager >&2 || true
-    die "Verifikation fehlgeschlagen"
+    UNPRIV=0
+    msg_warn "Privileged Container: mehr Rechte im Host-Kernel. Nur wenn noetig."
   fi
 
-  if pct exec "$id" -- systemctl is-enabled --quiet mediathekloader 2>/dev/null; then
-    msg_ok "Service ist für Autostart aktiviert (reboot-sicher)"
-  else
-    msg_warn "Service ist NICHT für Autostart aktiviert"
+  ask "Statische IP (CIDR, leer = DHCP)" "$STATIC_IP" STATIC_IP
+  if [ -n "$STATIC_IP" ]; then
+    ask "Gateway" "$GATEWAY" GATEWAY
   fi
+  if [ -z "$CT_PASSWORD" ]; then
+    _tty_read "Root-Passwort im Container (leer = zufaellig generieren): " CT_PASSWORD 1
+  fi
+}
+
+do_install() {
+  CURRENT_STAGE="Installation"
+  local existing=""
+  if (( ! FORCE )); then
+    existing="$(find_ct_by_hostname)"
+  fi
+  if [ -n "$existing" ]; then
+    msg_info "Container '${CT_HOSTNAME}' existiert bereits (CT ${existing})."
+    if (( ! NON_INTERACTIVE )) && [ -r /dev/tty ]; then
+      if ! ask_yes_no "Update von ${APP_NAME} in CT ${existing} durchfuehren?" y; then
+        echo "Abbruch."; exit 0
+      fi
+    fi
+    update_installation "$existing"
+    return 0
+  fi
+
+  validate_inputs
+  interactive_setup
+  validate_inputs
+
+  if [ -z "$CTID" ]; then
+    CTID="$(next_free_id)"
+  fi
+  validate_ctid_free "$CTID"
+  [ -n "$CT_PASSWORD" ] || CT_PASSWORD="$(gen_password)"
+
+  local storage template
+  storage="$(pick_storage)"
+  [ -n "$storage" ] || die "Storage-Erkennung lieferte leeren Namen - bitte --storage <name> setzen."
+  STORAGE="$storage"
+  pick_template
+  template="$TEMPLATE_VOLID"
+  [ -n "$template" ] || die "Kein Template gefunden."
+
+  CURRENT_STAGE="Container-Erstellung"
+  local net="name=eth0,bridge=${BRIDGE},ip=${STATIC_IP:-dhcp},firewall=0"
+  if [ -n "$STATIC_IP" ] && [ -n "$GATEWAY" ]; then
+    net="name=eth0,bridge=${BRIDGE},ip=${STATIC_IP},gw=${GATEWAY},firewall=0"
+  fi
+  msg_info "Erstelle Container ${CTID}: ${CPU} vCPU, ${RAM} MB RAM, ${DISK} GB Disk, ${STORAGE}"
+  pct create "$CTID" "$template" \
+    --hostname "$CT_HOSTNAME" \
+    --cores "$CPU" \
+    --memory "$RAM" \
+    --swap "$SWAP" \
+    --rootfs "${STORAGE}:${DISK}" \
+    --net0 "$net" \
+    --features "nesting=1,keyctl=1" \
+    --unprivileged "$UNPRIV" \
+    --onboot 1 \
+    --start 1 \
+    --description "${APP_SLUG} - Downloader fuer die oeffentliche Mediathek (${REPO_URL})" \
+    --tags "${APP_SLUG}" || die "pct create fehlgeschlagen"
+  # PVE 9 setzt onboot aus --onboot nicht immer zuverlaessig -> explizit setzen.
+  pct set "$CTID" --onboot 1 >/dev/null
+  msg_ok "Container ${CTID} erstellt"
+
+  wait_for_container
+  wait_ct_network
+
+  # Root-Passwort ueber stdin setzen (nicht ueber Prozessargumente).
+  printf 'root:%s\n' "$CT_PASSWORD" | pct exec "$CTID" -- chpasswd >/dev/null 2>&1 \
+    || msg_warn "Root-Passwort konnte nicht gesetzt werden (pct enter funktioniert trotzdem)."
+
+  push_sources
+  run_inner
+  verify_installation "$CTID"
+  print_summary "$CTID" install
 }
 
 main() {
-  header
+  : > "$LOG_FILE" 2>/dev/null || LOG_FILE="/tmp/mediathekloader-install-$$.log"
+  _log "Start: $ACTION (Branch ${REPO_BRANCH})"
   parse_args "$@"
+  header
   require_host_prereqs
 
-  case "$MODE" in
+  case "$ACTION" in
     status)    do_status; exit 0 ;;
     uninstall) do_uninstall; exit 0 ;;
+    update)
+      local id="${CTID:-}"
+      [ -n "$id" ] || id="$(find_ct_by_hostname)"
+      [ -n "$id" ] || die "Kein Container '${CT_HOSTNAME}' gefunden. Mit --id <id> angeben."
+      update_installation "$id"
+      exit 0 ;;
   esac
 
   do_install

@@ -1,5 +1,5 @@
 [Unit]
-Description=Regelmäßiger Import von mediathek.kino.de Feeds (täglich)
+Description=Regelmäßiger Import von mediathekkino.de Feeds (täglich)
 
 [Timer]
 OnCalendar=daily
