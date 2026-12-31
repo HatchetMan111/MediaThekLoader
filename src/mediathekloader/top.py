@@ -25,7 +25,6 @@ from typing import Any
 log = logging.getLogger("mediathekloader.top")
 
 FILMS_URL = "https://mediathekkino.de/data/films.json"
-IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
 CACHE_TTL = 30 * 60  # Sekunden
 
 _cache: dict[str, Any] = {"at": 0.0, "data": None}
@@ -94,8 +93,8 @@ def _normalize(data: dict[str, Any]) -> list[dict[str, Any]]:
         # Nächstes Ablaufdatum (min) bestimmt die Dringlichkeit
         untils = [o["days_left"] for o in offers if o["days_left"] is not None]
         offers.sort(key=lambda o: (o["days_left"] is None, o["days_left"] or 9999))
-        poster = f.get("poster") or ""
-        backdrop = f.get("backdrop") or ""
+        poster = str(f.get("poster") or "").strip().lstrip("/")
+        backdrop = str(f.get("backdrop") or "").strip().lstrip("/")
         out.append({
             "title": (f.get("title") or "").strip(),
             "original_title": (f.get("original_title") or "").strip() or None,
@@ -106,8 +105,10 @@ def _normalize(data: dict[str, Any]) -> list[dict[str, Any]]:
             "fsk": f.get("fsk"),
             "overview": (f.get("overview") or "")[:1200],
             "tagline": (f.get("tagline") or "").strip() or None,
-            "poster_url": f"{IMAGE_BASE}{poster}" if poster else None,
-            "backdrop_url": f"https://image.tmdb.org/t/p/w780{backdrop}" if backdrop else None,
+            # Same-origin-Proxy: Browser lädt keine TMDb-Bilder direkt (Datenschutz,
+            # keine externe CDN-Abhängigkeit); das Backend cached sie lokal.
+            "poster_url": f"/api/top/image/poster/{poster}" if poster else None,
+            "backdrop_url": f"/api/top/image/backdrop/{backdrop}" if backdrop else None,
             "imdb_rating": f.get("imdb_rating"),
             "imdb_votes": f.get("imdb_votes"),
             "tmdb_rating": f.get("tmdb_rating"),

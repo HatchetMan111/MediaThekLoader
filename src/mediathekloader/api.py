@@ -35,6 +35,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +61,7 @@ PORT = int(os.environ.get("MEDIATHEKLOADER_PORT", "8780"))
 MAX_BATCH_URLS = 500
 _ICON_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _URL_RE = re.compile(r"^https?://\S+$", re.IGNORECASE)
+_TMDB_IMAGE_RE = re.compile(r"^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$")
 
 
 def _dir_size(p: Path) -> int:
@@ -301,6 +304,40 @@ def create_app(db_path: str = DB_PATH) -> FastAPI:
             raise HTTPException(502, f"Top-Liste nicht ladbar: {exc}") from exc
         result["items"] = result["items"][:limit]
         return result
+
+    @app.get("/api/top/image/{kind}/{name}")
+    def top_image(kind: str, name: str):
+        """TMDb-Poster/Backdrop über das Backend ausliefern (lokal gecacht)."""
+        if kind not in ("poster", "backdrop") or not _TMDB_IMAGE_RE.match(name):
+            raise HTTPException(404, "Bild nicht gefunden.")
+        size = "w500" if kind == "poster" else "w780"
+        cache_base = Path(config_mod.load(db)["download_dir"]).resolve().parent / "image-cache"
+        try:
+            cache_base.mkdir(parents=True, exist_ok=True)
+        except Exception:  # noqa: BLE001 – z. B. Zielordner außerhalb data nicht beschreibbar
+            import tempfile
+            cache_base = Path(tempfile.gettempdir()) / "mediathekloader-image-cache"
+            cache_base.mkdir(parents=True, exist_ok=True)
+        target = cache_base / f"{kind}-{name}"
+        if not target.exists():
+            url = f"https://image.tmdb.org/t/p/{size}/{name}"
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "MediathekLoader/1.0"})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    data = resp.read(5 * 1024 * 1024)
+                if not data:
+                    raise ValueError("leere Antwort")
+                tmp = target.with_name(target.name + ".tmp")
+                tmp.write_bytes(data)
+                tmp.replace(target)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("Bild-Proxy-Fehler (%s): %s", url, exc)
+                raise HTTPException(502, "Bild konnte nicht geladen werden.") from exc
+        ext = name.rsplit(".", 1)[-1].lower()
+        media = {"jpg": "image/jpeg", "jpeg": "image/jpeg",
+                 "png": "image/png", "webp": "image/webp"}.get(ext, "application/octet-stream")
+        return FileResponse(str(target), media_type=media,
+                            headers={"Cache-Control": "public, max-age=86400"})
 
     # ----------------------------------------------------------- Jobs
 

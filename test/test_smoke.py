@@ -202,6 +202,35 @@ def test_pwa_routes():
         api_mod.WEB_DIST = old_web
 
 
+def test_top_image_proxy():
+    import time
+    from mediathekloader import top as top_mod
+
+    data = {"films": [{
+        "title": "Demo", "year": 2024,
+        "poster": "/poster123.jpg", "backdrop": "/backdrop456.jpg",
+        "offers": [{"channel": "ARD", "until": int(time.time()) + 86400,
+                    "videos": [{"url": "http://example/v.mp4", "label": "Deutsch"}]}],
+    }]}
+    items = top_mod._normalize(data)
+    assert items and items[0]["poster_url"] == "/api/top/image/poster/poster123.jpg"
+    assert items[0]["backdrop_url"] == "/api/top/image/backdrop/backdrop456.jpg"
+    assert "image.tmdb.org" not in str(items[0]["poster_url"])
+
+    try:
+        from fastapi.testclient import TestClient
+    except Exception:  # noqa: BLE001
+        print("✓ top image proxy (ohne API-Test)")
+        return
+    from mediathekloader.api import create_app
+    with tempfile.TemporaryDirectory() as d:
+        client = TestClient(create_app(db_path=os.path.join(d, "t.db")))
+        assert client.get("/api/top/image/poster/../etc/passwd").status_code == 404
+        assert client.get("/api/top/image/other/poster123.jpg").status_code == 404
+        assert client.get("/api/top/image/poster/evil.txt").status_code == 404
+    print("✓ top image proxy")
+
+
 def test_series_organize():
     from mediathekloader.downloader import DownloadWorker
 
@@ -333,6 +362,7 @@ if __name__ == "__main__":
     test_config_validation_and_secrets()
     test_api_routes()
     test_pwa_routes()
+    test_top_image_proxy()
     test_series_organize()
     test_purge_files()
     print("Alle Smoke-Tests grün.")
